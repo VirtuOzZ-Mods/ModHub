@@ -24,11 +24,14 @@ public sealed class KeybindScanResult
 
 /// <summary>
 /// Scans mod hotkeys of the selected game. Allowed locations only: the game root (*.ini, modhub.json),
-/// scripts\ and plugins\ (up to 4 levels deep). Never reads mods\, RPF archives, game files or anything outside the game folder.
+/// scripts\ and plugins\ (up to 4 levels deep). It also reads the master switch from TrainerV's per-edition profile.
 /// The cache and confirmations are stored in ModHub's service folder for this game version (WorkDir\keybinds).
 /// </summary>
-public sealed partial class KeybindScanner(GameInstall game, BackupLibrary? library = null)
+public sealed partial class KeybindScanner(GameInstall game, BackupLibrary? library, string? roamingDirectory)
 {
+    public KeybindScanner(GameInstall game, BackupLibrary? library = null)
+        : this(game, library, null) { }
+
     public const long MaxFileSize = 512 * 1024;
 
     /// <summary>Recognition rules version: when the rules change, the cache is considered stale.</summary>
@@ -73,6 +76,38 @@ public sealed partial class KeybindScanner(GameInstall game, BackupLibrary? libr
         var installed = InstalledConfigFiles();
         foreach (var (rel, title) in installed)
             owners.TryAdd(rel, title);
+
+        void AddSwitches(string rel, string text, ModRef mod, bool isProfile = false)
+        {
+            foreach (var s in KeybindSwitches.Find(rel, text, useDefault: isProfile))
+                result.Switches.Add(
+                    new(mod.Id, KeybindSwitches.TrainerName, rel, s.Section, s.Key, s.Line, s.Raw, s.On, L.T(s.NoteKey))
+                    {
+                        InTrainerProfile = isProfile,
+                    }
+                );
+        }
+
+        bool hasTrainerProfile = false;
+        try
+        {
+            if (KeybindSwitches.ReadTrainerProfile(game, roamingDirectory) is { } profile)
+            {
+                hasTrainerProfile = true;
+                if (!profile.Redirected)
+                    AddSwitches(
+                        KeybindSwitches.TrainerIni,
+                        profile.Text,
+                        ModFor(KeybindSwitches.TrainerIni, owners),
+                        isProfile: true
+                    );
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            hasTrainerProfile = true;
+            result.Warnings.Add(L.T("core.common.couldNotRead", KeybindSwitches.TrainerIni, ex.Message));
+        }
 
         // Usual places, plus settings files Mod Hub itself installed anywhere in the game folder (OIV packages
         // may put a mod's .ini next to its files outside scripts\ or deeper than the usual scan).
@@ -128,10 +163,11 @@ public sealed partial class KeybindScanner(GameInstall game, BackupLibrary? libr
                 {
                     var text = ReadText(full);
                     result.Pads.AddRange(GamepadParser.Parse(text, rel, mod));
-                    foreach (var s in KeybindSwitches.Find(rel, text))
-                        result.Switches.Add(
-                            new(mod.Id, mod.Name, rel, s.Section, s.Key, s.Line, s.Raw, s.On, L.T(s.NoteKey))
-                        );
+                    if (
+                        !hasTrainerProfile
+                        || !rel.Equals(KeybindSwitches.TrainerIni, StringComparison.OrdinalIgnoreCase)
+                    )
+                        AddSwitches(rel, text, mod);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }

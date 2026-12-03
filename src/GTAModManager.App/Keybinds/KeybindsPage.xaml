@@ -107,6 +107,36 @@
         <TextBlock />
       </DockPanel>
       <WrapPanel x:Name="ModFilterPanel" />
+      <Border
+        x:Name="SwitchBar"
+        Visibility="Collapsed"
+        Background="{StaticResource InsetFill}"
+        BorderBrush="{StaticResource InsetEdge}"
+        BorderThickness="1"
+        CornerRadius="10"
+        Padding="12,8"
+        Margin="0,4,0,0"
+      >
+        <DockPanel>
+          <Button
+            x:Name="SwitchButton"
+            DockPanel.Dock="Right"
+            Style="{StaticResource Ghost}"
+            Padding="10,5"
+            Click="OnSwitch"
+          />
+          <StackPanel Margin="0,0,10,0">
+            <TextBlock x:Name="SwitchTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock
+              x:Name="SwitchNote"
+              Foreground="{StaticResource Muted}"
+              FontSize="11.5"
+              TextWrapping="Wrap"
+              Margin="0,2,0,0"
+            />
+          </StackPanel>
+        </DockPanel>
+      </Border>
     </StackPanel>
 
     <Grid Grid.Row="2">
@@ -134,36 +164,6 @@
       <Border Grid.Row="2" Background="{StaticResource Card}" CornerRadius="12">
         <DockPanel>
           <StackPanel DockPanel.Dock="Top" Margin="16,14,16,8">
-            <Border
-              x:Name="SwitchBar"
-              Visibility="Collapsed"
-              Background="{StaticResource InsetFill}"
-              BorderBrush="{StaticResource InsetEdge}"
-              BorderThickness="1"
-              CornerRadius="10"
-              Padding="12,8"
-              Margin="0,0,0,10"
-            >
-              <DockPanel>
-                <Button
-                  x:Name="SwitchButton"
-                  DockPanel.Dock="Right"
-                  Style="{StaticResource Ghost}"
-                  Padding="10,5"
-                  Click="OnSwitch"
-                />
-                <StackPanel Margin="0,0,10,0">
-                  <TextBlock x:Name="SwitchTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
-                  <TextBlock
-                    x:Name="SwitchNote"
-                    Foreground="{StaticResource Muted}"
-                    FontSize="11.5"
-                    TextWrapping="Wrap"
-                    Margin="0,2,0,0"
-                  />
-                </StackPanel>
-              </DockPanel>
-            </Border>
             <TextBlock
               x:Name="DetailsTitle"
               FontFamily="Bahnschrift SemiBold, Bahnschrift, Segoe UI"

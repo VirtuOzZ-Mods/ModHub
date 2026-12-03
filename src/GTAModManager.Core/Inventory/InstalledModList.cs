@@ -60,6 +60,7 @@ public static class InstalledModList
                 && !undone.Contains(j.Id)
                 && j.TargetRoot.Equals(game.Root, StringComparison.OrdinalIgnoreCase)
                 && j.Title is { Length: > 0 }
+                && j.Title != ModSnapshot.HistoryTitle
                 && !j.Title.StartsWith("Отмена:", StringComparison.Ordinal)
                 && !j.Title.StartsWith("Правки архивов игры:", StringComparison.Ordinal)
                 // Hotkey changes belong to the Hotkeys page; the edited file stays with the mod that installed it.

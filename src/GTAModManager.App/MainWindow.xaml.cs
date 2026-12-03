@@ -55,6 +55,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ApplyDeveloperMode();
         BuildInfo.Text = BuildLabel();
         InitializeInstallation();
         InitializeNaturalVision();
@@ -108,6 +109,8 @@ public partial class MainWindow : Window
             BrowserView.Dispose();
         };
         InitializeDiscoverInstall();
+        DiscoverView.SaveBackupRequested += card => _ = BackupModSavesAsync(Current, card.Entry.Id, card.Title);
+        MyModsView.SaveBackupRequested += (game, id, title) => _ = BackupModSavesAsync(game, id, title);
         // Recommendation card → embedded browser; without WebView2, the system browser.
         DiscoverView.OpenRequested += async uri =>
         {
@@ -1491,6 +1494,7 @@ public partial class MainWindow : Window
             _settings.KeepDownloadedArchives = recent.KeepDownloadedArchives;
             _settings.ArchiveLibrary = recent.ArchiveLibrary;
             _settings.LanguagePackId = recent.LanguagePackId;
+            _settings.DeveloperMode = recent.DeveloperMode;
             _settings.Save();
         }
         catch (IOException) { }
@@ -1506,12 +1510,35 @@ public partial class MainWindow : Window
         var ok = dlg.ShowDialog() == true;
         _settings = AppSettings.Load();
         RefreshBackupInfo();
+        ApplyDeveloperMode();
         if (_packagePath is not null && PlanList.ItemsSource is not null)
             StatusText.Text = ok ? StatusText.Text : L.T("ui.main.backupDecisionHasBeenDeferred");
         return ok;
     }
 
     private void OnConfigureBackups(object sender, RoutedEventArgs e) => ShowBackupSetup();
+
+    private void ApplyDeveloperMode()
+    {
+        DeveloperModeCheck.IsChecked = _settings.DeveloperMode;
+        DiscoverView.SetDeveloperMode(_settings.DeveloperMode);
+    }
+
+    private void OnDeveloperModeChanged(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var settings = AppSettings.Load();
+            settings.DeveloperMode = DeveloperModeCheck.IsChecked == true;
+            settings.Save();
+            _settings.DeveloperMode = settings.DeveloperMode;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Installation.InstallUi.Error(this, ex);
+        }
+        ApplyDeveloperMode();
+    }
 
     // ---------- .oiv association ----------
 

@@ -31,12 +31,17 @@ public sealed class ModCardViewModel : INotifyPropertyChanged
 
     /// <summary>A card the user built in the editor (My GTA5-Mods cards or Recommended drafts).</summary>
     public ModCardViewModel(CustomCard custom)
-        : this(custom.ToCatalogEntry()) => Custom = custom;
+        : this(custom.ToCatalogEntry(), custom) { }
+
+    public ModCardViewModel(CatalogEntry entry, CustomCard custom)
+        : this(entry) => Custom = custom;
 
     public CustomCard? Custom { get; }
 
-    /// <summary>"Edit" for the user's own cards, shown while the list is being edited.</summary>
-    public Visibility EditVisibility => Custom is not null && _canDelete ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility EditVisibility =>
+        _canDelete && (Custom is not null || CustomCards.Normalize(Entry.Url) is not null)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
     private bool _canReorder;
 
@@ -189,7 +194,7 @@ public sealed class ModCardViewModel : INotifyPropertyChanged
 
     private ModMetadata? Data => Cached?.Data;
 
-    public string Title => Data?.Title ?? Entry.Title;
+    public string Title => Custom?.Title ?? Data?.Title ?? Entry.Title;
     public string Initials =>
         string.Concat(
             Title
@@ -267,6 +272,9 @@ public sealed class ModCardViewModel : INotifyPropertyChanged
     public Visibility LinksVisibility => Links.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 
     // Card buttons: mod page and install.
+    public Visibility SaveBackupVisibility =>
+        ModSaveBackup.Supports(Entry.Id) ? Visibility.Visible : Visibility.Collapsed;
+
     public string PageButtonText =>
         Entry.Install == "naturalvision"
             ? L.T("ui.common.visitWebsite")

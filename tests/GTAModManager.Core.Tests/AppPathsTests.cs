@@ -158,7 +158,10 @@ public class AppPathsTests
     /// may only be touched by the files that are allowed to.
     /// </summary>
     [Theory]
-    [InlineData(@"SpecialFolder\.(LocalApplicationData|ApplicationData|CommonApplicationData)", "AppDataMigration.cs")]
+    [InlineData(
+        @"SpecialFolder\.(LocalApplicationData|ApplicationData|CommonApplicationData)",
+        "AppDataMigration.cs|KeybindSwitches.cs" // KeybindSwitches locates the third-party TrainerV profile.
+    )]
     [InlineData(@"Registry\.\w+\.(CreateSubKey|DeleteSubKey|DeleteSubKeyTree|DeleteValue)|\.SetValue\(", "FileAssociation.cs")]
     [InlineData(
         @"SpecialFolder\.MyDocuments",

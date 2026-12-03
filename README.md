@@ -3,7 +3,7 @@
 A mod manager for GTA V **Legacy** and **Enhanced** on Windows. Its goal is to make GTA modding easier for
 newcomers: what veterans do by hand from each mod's instructions, Mod Hub tries to do for you.
 
-> **Version 0.4.1 beta.** This is a beta: bugs are possible, please report them in [Issues](../../issues).
+> **Version 0.4.2 beta.** Please report bugs in [Issues](../../issues).
 > Mod Hub is developed by one person, VirtuOzZ, and it is open: fixes, new features and translations are
 > welcome as pull requests (see [Contributing](#contributing)).
 >
@@ -17,24 +17,30 @@ newcomers: what veterans do by hand from each mod's instructions, Mod Hub tries 
 - **Modding essentials in one click**: Script Hook V, the `mods` folder loader (RageOpenV), ScriptHookVDotNet and
   the limit adjusters (HeapAdjuster, Packfile / Modkit / StaticBounds Limit Adjuster); Resource Extensions is recognised.
 - **History and undo**: every installation is a transaction with a backup and can be undone.
+- **Full mod backups** preserve a mod setup and its individual uninstall records. You can restore it to the same GTA V
+  edition after reinstalling or updating the game. Check individual mods for compatibility with the new build.
+- **Save-file backups** on supported cards in Recommendations and My Mods export recordings, scenes and presets to a ZIP.
+- **Batch installation** shows progress and lets you remove pending mods from the queue.
+- **Stock GameConfig and DLC List** can be restored from Settings. Installing a custom GameConfig replaces the entire file.
 - **Back to a clean game**: removes all mods and their traces without touching Rockstar's original files.
-- **Mod catalog** with Legacy / Enhanced compatibility.
+- **Mod catalog** with Legacy / Enhanced compatibility. Developer Mode in Settings unlocks local editing of the
+  Modding Essentials and Recommended by VirtuOzZ lists.
 - **Add-On peds** for Legacy with a character selector; characters can be brought back from an old Ped Selector folder.
 - **NaturalVision Evolved / Enhanced and LCPP**: installs the components you choose from an archive you downloaded
   yourself. On Enhanced, Mod Hub installs NVE's ASI loader and mirrors `mods\` into the onigiri folder so NVE and
   your other mods work together.
-- **Mod hotkeys**: keyboard and gamepad (Xbox or PlayStation labels), conflict search, remapping and switching any
-  key off.
+- **Mod hotkeys**: keyboard and gamepad remapping, conflict search, and a switch for Simple Trainer's shortcuts that
+  keeps menu navigation available.
 - **Engine sounds** for add-on cars: a table of cars, one sound for several cars at once.
 - **Turn mods off and on** without deleting them.
-- **Interface** in English, Russian and Ukrainian.
-- **No installation**: the program and all its data live in one folder; nothing is written to AppData.
+- **Interface** in English, Russian and Ukrainian. New installations start in English.
+- **Portable**: the program keeps its own settings and data in its folder.
 
 The game is detected automatically (Rockstar Games Launcher, Steam, Epic Games).
 
 ## Download and run
 
-1. Download `ModHub-0.4.1-beta.zip` from [Releases](../../releases).
+1. Download `ModHub-0.4.2-beta.zip` from [Releases](../../releases).
 2. Unpack it to the root of the system drive, which gives `C:\Mod Hub by VirtuOzZ`. That folder is the installed
    program. Do not unpack it into the game folder, into Program Files (it cannot be written to without administrator
    rights) or into folders synced by OneDrive.
@@ -43,6 +49,9 @@ The game is detected automatically (Rockstar Games Launcher, Steam, Epic Games).
 
 Requirements: Windows 10/11 x64, GTA V Legacy or Enhanced. The catalog's built-in browser needs the Microsoft Edge
 WebView2 Runtime (Windows 11 already has it).
+
+To update an existing copy, close Mod Hub and extract the release over the existing portable folder, keeping
+`Settings.json`, `Data\` and `Languages\`. Your selected interface language stays in effect.
 
 ### Is it safe?
 
@@ -53,8 +62,7 @@ Mod Hub is an `.exe`, so it is fair to ask. Here is how you can check it instead
   [release workflow](.github/workflows/release.yml) checks out the tagged source on GitHub's servers, runs all the
   tests, builds the archive and attaches it to the release together with a signed
   [build provenance attestation](../../attestations). To check a downloaded archive (with the GitHub CLI):
-  `gh attestation verify ModHub-0.4.1-beta.zip --repo VirtuOzZ-Mods/ModHub`. The release notes also list its SHA-256.
-- **VirusTotal.** Each release links a VirusTotal report of its archive.
+  `gh attestation verify ModHub-0.4.2-beta.zip --repo VirtuOzZ-Mods/ModHub`. The release notes also list its SHA-256.
 - **Why it asks for administrator rights.** Rockstar's launcher locks the game folder, so writing mods there needs
   the UAC prompt. Only the small `gmm.exe` helper runs elevated, and only to change the game folder; the window
   itself runs as a normal user.
@@ -91,7 +99,9 @@ Besides its own folder, Mod Hub writes only:
   journal, disabled mods and undo copies. It must be on the same drive as the game, so installs and undo are instant
   renames instead of copying gigabytes. Backups go there by default as well (`X:\ModHub\Backups`); the folder can be
   changed;
-- **into the registry** (`HKCU\Software\Classes`): only if you turn on opening `.oiv` files with a double click.
+- **into the registry** (`HKCU\Software\Classes`): only if you turn on opening `.oiv` files with a double click;
+- **into Simple Trainer's per-edition profile** under `%APPDATA%\TrainerV` when you edit its hotkeys or restore that
+  profile from a full backup. A restore that includes this profile uses the same Windows account as Mod Hub.
 
 The "Documents\Rockstar Games" folder is only read. If the program folder is not writable (for example, unpacked into
 Program Files), data goes to "Documents\ModHub".

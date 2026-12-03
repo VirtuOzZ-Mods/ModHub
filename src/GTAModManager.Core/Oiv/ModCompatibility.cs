@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Xml.Linq;
 using System.Xml.XPath;
 using GTAModManager.Core.Game;
@@ -16,6 +17,19 @@ internal sealed class CompatibilityReceipt
     public DateTimeOffset Created { get; set; } = DateTimeOffset.UtcNow;
     public Dictionary<string, string?> Bases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> Authored { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GameConfigOverride { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MirrorGameConfigOverride { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StockDlcList { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MirrorStockDlcList { get; set; }
+
     public List<string> AddedPacks { get; set; } = [];
     public List<string> RemovedPacks { get; set; } = [];
     public List<string> BaselinePacks { get; set; } = [];
@@ -104,6 +118,10 @@ internal static class ModCompatibility
                         );
                     foreach (var xml in receipt.Bases.Values.Concat(receipt.Authored.Values).Where(v => v is not null))
                         _ = XDocument.Parse(xml!);
+                    if (receipt.GameConfigOverride is { } config)
+                        _ = XDocument.Parse(config);
+                    if (receipt.StockDlcList is { } stock)
+                        _ = XDocument.Parse(stock);
                     return receipt;
                 }
                 catch (Exception ex)
@@ -125,22 +143,59 @@ internal static class ModCompatibility
         var result = new Dictionary<string, string?>(bases, StringComparer.OrdinalIgnoreCase);
         if (receipts.Any(r => r.Authored.Count > 0) && receipts.Any(r => r.UnsupportedConfig))
             throw new IOException(L.T("core.compat.gameconfigUnsupported"));
-        foreach (var receipt in receipts)
-        foreach (var doc in receipt.Authored)
-            result[doc.Key] = doc.Value;
+        int configMinimumStart = 0,
+            overlayMinimumStart = 0,
+            dlcStart = 0,
+            overlayDlcStart = 0;
+        for (int i = 0; i < receipts.Count; i++)
+        {
+            var receipt = receipts[i];
+            foreach (var doc in receipt.Authored)
+                result[doc.Key] = doc.Value;
+            if (receipt.Authored.ContainsKey(Config))
+                configMinimumStart = 0;
+            if (receipt.Authored.ContainsKey(OverlayConfig))
+                overlayMinimumStart = 0;
+            if (receipt.Authored.ContainsKey(OverlayDlc))
+                overlayDlcStart = 0;
+            if (receipt.StockDlcList is { } stock)
+            {
+                result[Dlc] = stock;
+                dlcStart = i + 1;
+                if (receipt.MirrorStockDlcList && result[OverlayDlc] is not null)
+                {
+                    result[OverlayDlc] = stock;
+                    overlayDlcStart = i + 1;
+                }
+            }
+            if (receipt.GameConfigOverride is { } config)
+            {
+                // A full replacement supersedes pool edits from earlier installations.
+                result[Config] = config;
+                configMinimumStart = i + 1;
+                if (receipt.MirrorGameConfigOverride && result[OverlayConfig] is not null)
+                {
+                    result[OverlayConfig] = config;
+                    overlayMinimumStart = i + 1;
+                }
+            }
+        }
         foreach (var key in Documents)
         {
             if (!result.TryGetValue(key, out var text) || text is null)
                 continue;
             if (key.EndsWith("dlclist.xml", StringComparison.OrdinalIgnoreCase))
             {
-                if (key == OverlayDlc)
+                if (key == OverlayDlc && overlayDlcStart == 0)
                     text = OnigiriOverlay.SyncPacks(text, receipts.SelectMany(r => r.BaselinePacks), []).text;
-                foreach (var receipt in receipts)
+                foreach (var receipt in receipts.Skip(key == Dlc ? dlcStart : overlayDlcStart))
                     text = OnigiriOverlay.SyncPacks(text, receipt.AddedPacks, receipt.RemovedPacks).text;
             }
             else
-                text = ApplyMinimums(text, receipts.SelectMany(r => r.Minimums));
+                text = ApplyMinimums(
+                    text,
+                    receipts.Skip(key == Config ? configMinimumStart : overlayMinimumStart).SelectMany(r => r.Minimums)
+                );
             result[key] = text;
         }
         return result;

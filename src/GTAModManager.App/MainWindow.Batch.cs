@@ -62,7 +62,7 @@ public partial class MainWindow
         RefreshGameControls();
         if (window.Installed > 0)
         {
-            StatusText.Text = L.T("ui.batch.statusInstalled", window.Installed, plan.Items.Count);
+            StatusText.Text = L.T("ui.batch.statusInstalled", window.Installed, window.Total);
             _ = MyModsView.ScanAsync(g, force: true);
         }
         if (window.OpenSeparately is { } item)

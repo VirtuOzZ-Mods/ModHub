@@ -6,12 +6,15 @@ namespace GTAModManager.Core.Library;
 /// <summary>User settings (Settings.json in the program folder), shared by the window and gmm.exe.</summary>
 public sealed class AppSettings
 {
+    public const string DefaultLanguagePackId = "official.en";
+
     public string? Legacy { get; set; }
     public string? Enhanced { get; set; }
     public string? LastEdition { get; set; }
-    public string? LanguagePackId { get; set; }
+    public string? LanguagePackId { get; set; } = DefaultLanguagePackId;
     public bool KeepDownloadedArchives { get; set; }
     public string? ArchiveLibrary { get; set; }
+    public bool DeveloperMode { get; set; }
 
     /// <summary>Button names in Hotkeys → Gamepad: "xbox" (default) or "playstation".</summary>
     public string? GamepadLayout { get; set; }

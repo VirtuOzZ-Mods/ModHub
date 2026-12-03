@@ -68,6 +68,34 @@ public sealed class IniDocument
         return new IniDocument(copy);
     }
 
+    internal IniDocument WithAddedSetting(string section, string key, string value)
+    {
+        var copy = _lines.ToList();
+        var ending = copy.Select(l => l.ending).FirstOrDefault(e => e.Length > 0) ?? "\r\n";
+        int header = copy.FindIndex(l =>
+            string.Equals(SectionHeader(l.text.TrimStart()), section, StringComparison.OrdinalIgnoreCase)
+        );
+        if (header < 0)
+        {
+            if (copy.Count > 0 && copy[^1].ending.Length == 0)
+                copy[^1] = (copy[^1].text, ending);
+            header = copy.Count;
+            copy.Add(($"[{section}]", ending));
+        }
+        else if (copy[header].ending.Length == 0)
+            copy[header] = (copy[header].text, ending);
+        copy.Insert(header + 1, ($"{key}={value}", ending));
+        return new IniDocument(copy);
+    }
+
+    private static string? SectionHeader(string trimmed)
+    {
+        if (!trimmed.StartsWith('['))
+            return null;
+        int close = trimmed.IndexOf(']');
+        return close > 0 ? trimmed[1..close].Trim() : null;
+    }
+
     private List<IniValue> ParseValues()
     {
         var result = new List<IniValue>();
@@ -80,9 +108,7 @@ public sealed class IniDocument
                 continue;
             if (t[0] == '[')
             {
-                int close = t.IndexOf(']');
-                if (close > 0)
-                    section = t[1..close].Trim();
+                section = SectionHeader(t) ?? section;
                 continue;
             }
             int eq = line.IndexOf('=');

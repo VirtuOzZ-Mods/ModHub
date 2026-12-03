@@ -29,7 +29,10 @@ public partial class App : Application
         var localization = GTAModManager.Core.Localization.LocalizationService.Current;
         localization.Reload(GTAModManager.Core.AppPaths.Languages);
         // First run (no saved choice): English. The user picks another language in Settings.
-        localization.Select(GTAModManager.Core.Library.AppSettings.Load().LanguagePackId ?? "official.en");
+        var language = GTAModManager.Core.Library.AppSettings.Load().LanguagePackId;
+        var defaultLanguage = GTAModManager.Core.Library.AppSettings.DefaultLanguagePackId;
+        if (!localization.Select(language ?? defaultLanguage))
+            localization.Select(defaultLanguage);
         GTAModManager.App.Localization.LiveLocalization.Enable();
         var oiv = e.Args.FirstOrDefault(GTAModManager.App.MainWindow.IsSupportedFile);
 

@@ -54,6 +54,8 @@ public sealed partial class OivInstaller
         var existing = ModCompatibility.Load(game);
         if (
             !ctx.NaturalVision
+            && !ctx.GameConfigReplaced
+            && !ctx.RestoreStockDlcList
             && !overlay
             && ctx.Before.GetValueOrDefault(ModCompatibility.OverlayConfig) is null
             && existing.Count == 0
@@ -86,7 +88,12 @@ public sealed partial class OivInstaller
                     ? Dlc.DlcList.Packs(oldList).Where(p => IsAddonPack(ctx, p)).ToList()
                     : []
             );
-        if (ctx.DlcTouched)
+        if (ctx.RestoreStockDlcList)
+        {
+            receipt.StockDlcList = Staged(ModCompatibility.Dlc);
+            receipt.MirrorStockDlcList = game.UsesOnigiri;
+        }
+        else if (ctx.DlcTouched)
         {
             var before = ctx.Before[ModCompatibility.Dlc];
             var after = Staged(ModCompatibility.Dlc);
@@ -98,16 +105,18 @@ public sealed partial class OivInstaller
                 receipt.RemovedPacks = old.Except(now, StringComparer.OrdinalIgnoreCase).ToList();
             }
         }
-        if (ctx.NaturalVision)
+        if (ctx.GameConfigReplaced && Staged(ModCompatibility.Config) is { } config)
         {
-            if (ctx.GameConfigReplaced && Staged(ModCompatibility.Config) is { } config)
+            if (ctx.NaturalVision)
                 receipt.Authored[ModCompatibility.Config] = config;
+            else
+            {
+                if (Installation.InstallDocuments.Kind(config) != Installation.XmlDocumentKind.GameConfig)
+                    throw new InvalidDataException(L.T("core.installation.selectedFileNotGameconfig"));
+                receipt.GameConfigOverride = config;
+                receipt.MirrorGameConfigOverride = game.UsesOnigiri;
+            }
         }
-        else if (
-            ctx.GameConfigReplaced
-            && (previous[ModCompatibility.OverlayConfig] is not null || existing.Any(r => r.Authored.Count > 0))
-        )
-            throw new IOException(L.T("core.compat.gameconfigReplacedNve"));
         foreach (var key in new[] { ModCompatibility.OverlayConfig, ModCompatibility.OverlayDlc })
             if (ctx.Files.ContainsKey(key) && Staged(key) is { } text)
             {
@@ -116,7 +125,8 @@ public sealed partial class OivInstaller
                 receipt.Authored[key] = text;
             }
         if (
-            ctx.GameConfigEdits.Count > 0
+            receipt.GameConfigOverride is null
+            && ctx.GameConfigEdits.Count > 0
             && ctx.Before[ModCompatibility.Config] is { } original
             && Staged(ModCompatibility.Config) is { } edited
         )
@@ -138,22 +148,23 @@ public sealed partial class OivInstaller
             )
         )
         {
-            var config = Staged(ModCompatibility.Config)
+            var nosConfig = Staged(ModCompatibility.Config)
                 ?? throw new IOException(L.T("core.compat.nosNeedsGameconfig"));
-            receipt.Minimums.AddRange(ModCompatibility.KnownPoolRequirement(config, "PtFxAssetStore", 800));
+            receipt.Minimums.AddRange(ModCompatibility.KnownPoolRequirement(nosConfig, "PtFxAssetStore", 800));
             ctx.Plan.Items.Add(new("compatibility", "PtFxAssetStore", L.T("core.compat.nosPtfxMinimum")));
-        }
-        // An unprofiled full replacement is a baseline choice, never an inferred addon requirement.
-        if (!ctx.NaturalVision && ctx.GameConfigReplaced)
-        {
-            throw new IOException(L.T("core.compat.gameconfigReplaced"));
         }
         var all = existing.Append(receipt).ToArray();
         var next = ModCompatibility.Compose(all, receipt.Bases);
         foreach (var key in ModCompatibility.Documents)
         {
             var text = next.GetValueOrDefault(key);
-            if (ModCompatibility.Same(Staged(key), text))
+            var staged = Staged(key);
+            if (
+                key == ModCompatibility.OverlayConfig && receipt.MirrorGameConfigOverride
+                || key == ModCompatibility.OverlayDlc && receipt.MirrorStockDlcList
+                    ? staged == text
+                    : ModCompatibility.Same(staged, text)
+            )
                 continue;
             if (key.Contains('|'))
             {

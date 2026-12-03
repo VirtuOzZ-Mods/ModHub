@@ -1,7 +1,11 @@
 using System.Text;
 using System.Xml.Linq;
 using GTAModManager.Core.Game;
+using GTAModManager.Core.Installation;
+using GTAModManager.Core.Inventory;
+using GTAModManager.Core.Library;
 using GTAModManager.Core.Mods;
+using GTAModManager.Core.NaturalVision;
 using GTAModManager.Core.Oiv;
 using GTAModManager.Core.Transactions;
 
@@ -9,6 +13,147 @@ namespace GTAModManager.Core.Tests;
 
 public sealed partial class OnigiriOverlayTests
 {
+    [Fact]
+    public void Full_backup_keeps_suite_metadata_caches_and_trainer_setting_and_verifies_payload()
+    {
+        var source = OpenGame();
+        var tx = InstallProfile();
+        foreach (string product in new[] { "nve", "lcpp" })
+        {
+            var suite = new NveState
+            {
+                Edition = source.Edition.ToString(),
+                GameRoot = Game,
+                Product = product,
+                BackupRoot = Lib.Root,
+                Phase = "Installed",
+                CacheFolder = product,
+                Components =
+                [
+                    new()
+                    {
+                        Active = true,
+                        TransactionId = tx,
+                        CacheFile = "component.oiv",
+                        Component = new("core", "component.oiv", "Core", "", "", "Core", 0, true, 4),
+                    },
+                ],
+            };
+            Directory.CreateDirectory(NveStore.CacheDirectory(suite));
+            File.WriteAllText(NveStore.Cache(suite, "component.oiv"), product);
+            new NveStore(source).Save(suite);
+        }
+        File.WriteAllText(Path.Combine(Game, "TrainerV.asi"), "MZ trainer");
+        var roaming = Path.Combine(_root, "source-roaming");
+        const string trainer = "[Defaults]\r\nKeyBindingsDisabled=1\r\n[KeyBindings]\r\nMenuKey=114\r\n";
+        var profile = Path.Combine(roaming, "TrainerV", "Enhanced", "trainerv.ini");
+        Directory.CreateDirectory(Path.GetDirectoryName(profile)!);
+        File.WriteAllText(profile, trainer);
+        var copy = ModSnapshot.Save(source, Lib, Path.Combine(_root, "snapshots"), roamingDirectory: roaming);
+        var manifestPath = Path.Combine(copy.Folder, ModSnapshot.ManifestName);
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(manifestPath))!;
+        manifest["Build"] = "1.2.3.4";
+        File.WriteAllText(manifestPath, manifest.ToJsonString());
+        var target = Path.Combine(_root, "Reinstalled Enhanced");
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, "GTA5_Enhanced.exe"), "another build");
+        var game = GameInstall.Open(target);
+        game.RunningCheckOverride = () => false;
+        var library = BackupLibrary.Create(Path.Combine(_root, "restore-library"), 1L << 30);
+        var newRoaming = Path.Combine(_root, "target-roaming");
+        var targetProfile = Path.Combine(newRoaming, "TrainerV", "Enhanced", "trainerv.ini");
+        Directory.CreateDirectory(Path.GetDirectoryName(targetProfile)!);
+        var previous = trainer.Replace("KeyBindingsDisabled=1", "KeyBindingsDisabled=0");
+        File.WriteAllText(targetProfile, previous);
+        var sourceFile = Path.Combine(copy.Folder, "Game", "TrainerV.asi");
+        File.WriteAllText(sourceFile, "damaged");
+        Assert.Throws<IOException>(() => ModSnapshot.Restore(game, library, copy.Folder, roamingDirectory: newRoaming));
+        Assert.False(File.Exists(Path.Combine(target, "TrainerV.asi")));
+        Assert.Equal(previous, File.ReadAllText(targetProfile));
+        File.WriteAllText(sourceFile, "MZ trainer");
+        var result = ModSnapshot.Restore(game, library, copy.Folder, roamingDirectory: newRoaming);
+        Assert.True(result.State == TxState.Completed, result.Message);
+        Assert.Equal(trainer, File.ReadAllText(Path.Combine(newRoaming, "TrainerV", "Enhanced", "trainerv.ini")));
+        var suites = new NveStore(game).Active();
+        Assert.Equal(new[] { "lcpp", "nve" }, suites.Select(s => s.Product).Order());
+        foreach (var suite in suites)
+        {
+            Assert.Equal(target, suite.GameRoot);
+            Assert.Equal(suite.Product, File.ReadAllText(NveStore.Cache(suite, "component.oiv")));
+            Assert.NotEqual(tx, suite.Components.Single().TransactionId);
+            Assert.NotNull(game.CreateEngine().LoadJournal(suite.Components.Single().TransactionId!));
+        }
+        Assert.Equal(TxState.Undone, ModSnapshot.UndoRestore(game, result.Id, newRoaming).State);
+        Assert.Equal(previous, File.ReadAllText(targetProfile));
+        Assert.Empty(new NveStore(game).Active());
+    }
+
+    [Fact]
+    public void Full_backup_restores_game_files_and_retains_individual_mod_removal()
+    {
+        var source = OpenGame();
+        Directory.Delete(Path.Combine(Game, "onigiri"), true);
+        InstallAddon();
+        InstallPackage("""<add source="file">scripts\Keep.asi</add>""", new() { ["file"] = "MZ keep"u8.ToArray() });
+        File.WriteAllText(Path.Combine(Game, "unrelated.txt"), "do not copy");
+        var copy = ModSnapshot.Save(source, Lib, Path.Combine(_root, "snapshots"));
+        var target = Path.Combine(_root, "Reinstalled Enhanced");
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, "GTA5_Enhanced.exe"), "another build");
+        var game = GameInstall.Open(target);
+        game.RunningCheckOverride = () => false;
+        var library = BackupLibrary.Create(Path.Combine(_root, "restore-library"), 1L << 30);
+        var result = ModSnapshot.Restore(game, library, copy.Folder);
+        Assert.True(result.State == TxState.Completed, result.Message);
+        Assert.False(File.Exists(Path.Combine(target, "unrelated.txt")));
+        Assert.Equal("MZ keep", File.ReadAllText(Path.Combine(target, "scripts", "Keep.asi")));
+        var pack = Path.Combine(target, "mods", "update", "x64", "dlcpacks", "nos_overdrive", "dlc.rpf");
+        Assert.True(File.Exists(pack));
+        var restored = game.CreateEngine()
+            .History()
+            .Single(j =>
+                j.TargetRoot == target
+                && j.Title != ModSnapshot.HistoryTitle
+                && j.Ops.Any(o => o.Rel.EndsWith("nos_overdrive\\dlc.rpf"))
+            );
+        Assert.Equal(TxState.Undone, new OivInstaller(game).Undo(restored.Id, library).State);
+        Assert.False(File.Exists(pack));
+        Assert.True(File.Exists(Path.Combine(target, "scripts", "Keep.asi")));
+    }
+
+    [Theory]
+    [InlineData(XmlDocumentKind.GameConfig)]
+    [InlineData(XmlDocumentKind.DlcList)]
+    public void Stock_document_replaces_only_selected_xml_and_can_be_undone(XmlDocumentKind kind)
+    {
+        var game = OpenGame();
+        var original = Path.Combine(Game, "update", "update.rpf");
+        Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+        File.Copy(Path.Combine(Game, "mods", "update", "update.rpf"), original);
+        InstallProfile();
+        InstallAddon();
+        var workspace = new RpfWorkspace(game);
+        const string config = @"common\data\gameconfig.xml";
+        const string dlc = @"common\data\dlclist.xml";
+        string inner = kind == XmlDocumentKind.GameConfig ? config : dlc;
+        string other = kind == XmlDocumentKind.GameConfig ? dlc : config;
+        var before = workspace.Read(workspace.WorkingUpdate, inner);
+        var otherBefore = workspace.Read(workspace.WorkingUpdate, other);
+        var overlayBefore = Onigiri(Path.GetFileName(inner));
+        var stock = workspace.Read(RpfWorkspace.Update, inner);
+        var installer = new OivInstaller(game);
+        using var plan = workspace.PrepareStockDocument(kind);
+        Assert.Empty(plan.Errors);
+        var result = installer.Install(plan, Lib);
+        Assert.True(result.State == TxState.Completed, result.Message);
+        Assert.Equal(stock, workspace.Read(workspace.WorkingUpdate, inner));
+        Assert.Equal(stock, Encoding.UTF8.GetBytes(Onigiri(Path.GetFileName(inner))));
+        Assert.Equal(otherBefore, workspace.Read(workspace.WorkingUpdate, other));
+        Assert.Equal(TxState.Undone, installer.Undo(result.Id, Lib).State);
+        Assert.Equal(before, workspace.Read(workspace.WorkingUpdate, inner));
+        Assert.Equal(overlayBefore, Onigiri(Path.GetFileName(inner)));
+    }
+
     private string InstallPackage(string content, Dictionary<string, byte[]> files, bool nve = false)
     {
         using var pkg = OivPackage.Open(MakeOiv(content, files));
@@ -147,21 +292,68 @@ public sealed partial class OnigiriOverlayTests
         Assert.Equal(500, Pool());
     }
 
-    [Fact]
-    public void UnknownWholeConfigReplacement_IsRejectedBeforeWriting()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void WholeConfigReplacement_UsesInputVerbatimAndRestoresPreviousConfig(bool onigiri, bool looseXml)
     {
-        InstallProfile();
-        var before = Onigiri("gameconfig.xml");
-        using var pkg = OivPackage.Open(
-            MakeOiv(
-                """<archive path="update\update.rpf" type="RPF7" createIfNotExist="False"><add source="config">common\data\gameconfig.xml</add></archive>""",
-                new() { ["config"] = Encoding.UTF8.GetBytes(GameConfig(30000)) }
-            )
-        );
-        using var plan = new OivInstaller(OpenGame()).Prepare(pkg);
-        Assert.NotEmpty(plan.Errors);
-        Assert.Empty(plan.Changes);
-        Assert.Equal(before, Onigiri("gameconfig.xml"));
+        File.WriteAllText(Path.Combine(Game, "version.dll"), "MZ loader");
+        if (onigiri)
+            InstallProfile();
+        else
+            Directory.Delete(Path.Combine(Game, "onigiri"), true);
+        InstallAddon();
+
+        var game = OpenGame();
+        var installer = new OivInstaller(game);
+        var workspace = new RpfWorkspace(game);
+        const string configPath = @"common\data\gameconfig.xml";
+        const string dlcPath = @"common\data\dlclist.xml";
+        var before = workspace.Read(workspace.WorkingUpdate, configPath);
+        var dlcList = workspace.Read(workspace.WorkingUpdate, dlcPath);
+        var overlayBefore = onigiri ? Onigiri("gameconfig.xml") : null;
+        var replacement = GameConfig(300).Replace("<PoolName>Other</PoolName>", "<PoolName>ReplacementOnly</PoolName>");
+        var bytes = Encoding.UTF8.GetBytes(replacement);
+        TxResult result;
+        if (looseXml)
+        {
+            var path = Path.Combine(_root, "gameconfig.xml");
+            File.WriteAllBytes(path, bytes);
+            result = InstallationService.Execute(
+                game,
+                new()
+                {
+                    Source = path,
+                    ConfirmUnverified = true,
+                    ConfirmOverwrite = true,
+                },
+                Lib
+            );
+        }
+        else
+        {
+            using var pkg = OivPackage.Open(
+                MakeOiv(
+                    """<archive path="update\update.rpf" type="RPF7" createIfNotExist="False"><add source="config">common\data\gameconfig.xml</add></archive>""",
+                    new() { ["config"] = bytes }
+                )
+            );
+            using var plan = installer.Prepare(pkg);
+            Assert.Empty(plan.Errors);
+            result = installer.Install(plan, Lib);
+        }
+        Assert.True(result.State == TxState.Completed, result.Message);
+        Assert.Equal(bytes, workspace.Read(workspace.WorkingUpdate, configPath));
+        Assert.Equal(dlcList, workspace.Read(workspace.WorkingUpdate, dlcPath));
+        if (onigiri)
+            Assert.Equal(replacement, Onigiri("gameconfig.xml"));
+
+        Assert.Equal(TxState.Undone, installer.Undo(result.Id, Lib).State);
+        Assert.Equal(before, workspace.Read(workspace.WorkingUpdate, configPath));
+        if (onigiri)
+            Assert.Equal(overlayBefore, Onigiri("gameconfig.xml"));
     }
 
     [Fact]

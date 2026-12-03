@@ -1538,6 +1538,27 @@
 
           <Border Style="{StaticResource CardBorder}">
             <StackPanel>
+              <TextBlock Text="{loc:Tr ui.snapshot.title}" FontWeight="SemiBold" FontSize="17.5" />
+              <WrapPanel Margin="0,8,0,0">
+                <Button Content="{loc:Tr ui.snapshot.save}" Click="OnSnapshotDefault" Style="{StaticResource Primary}" Margin="0,4,8,4" />
+                <Button Content="{loc:Tr ui.snapshot.choose}" Click="OnSnapshotChoose" Style="{StaticResource Ghost}" Margin="0,4,8,4" />
+                <Button Content="{loc:Tr ui.snapshot.restore}" Click="OnSnapshotRestore" Style="{StaticResource Ghost}" Margin="0,4,0,4" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
+              <TextBlock Text="{loc:Tr ui.snapshot.stockTitle}" FontWeight="SemiBold" FontSize="17.5" />
+              <WrapPanel Margin="0,8,0,0">
+                <Button Content="{loc:Tr ui.snapshot.stockConfig}" Click="OnStockGameConfig" Style="{StaticResource Ghost}" Margin="0,4,8,4" />
+                <Button Content="{loc:Tr ui.snapshot.stockDlc}" Click="OnStockDlcList" Style="{StaticResource Ghost}" Margin="0,4,0,4" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <Border Style="{StaticResource CardBorder}">
+            <StackPanel>
               <TextBlock
                 Text="{loc:Tr ui.main.downloadedArchives}"
                 FontFamily="Bahnschrift SemiBold, Bahnschrift, Segoe UI"
@@ -1608,6 +1629,13 @@
                   Foreground="{StaticResource Muted}"
                   Margin="0,4,0,0"
                   TextWrapping="Wrap"
+                />
+                <CheckBox
+                  x:Name="DeveloperModeCheck"
+                  Content="{loc:Tr ui.devDocs.mode}"
+                  ToolTip="{loc:Tr ui.devDocs.modeTip}"
+                  Click="OnDeveloperModeChanged"
+                  Margin="0,10,0,0"
                 />
               </StackPanel>
             </DockPanel>

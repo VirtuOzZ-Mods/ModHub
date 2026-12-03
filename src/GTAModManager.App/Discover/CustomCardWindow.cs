@@ -106,13 +106,7 @@ internal sealed class CustomCardWindow : Window
             MaxHeight = Math.Max(480, SystemParameters.WorkArea.Height - 50),
         };
 
-        root.Children.Add(
-            Header(
-                collection == CustomCardCollection.User
-                    ? L.T("ui.discover.modPageLink")
-                    : L.T("ui.discover.modPageLinkRecommended")
-            )
-        );
+        root.Children.Add(Header(L.T("ui.discover.modPageLink")));
         var urlRow = new DockPanel { Margin = new Thickness(0, 4, 0, 6) };
         _load = new Button
         {
@@ -249,7 +243,20 @@ internal sealed class CustomCardWindow : Window
             if (existing is not null)
                 _ = LoadAsync();
             else
+            {
                 _url.Focus();
+                if (collection == CustomCardCollection.User)
+                    return;
+                try
+                {
+                    if (CustomCards.Normalize(Clipboard.GetText()) is { } link)
+                    {
+                        _url.Text = link;
+                        _ = LoadAsync();
+                    }
+                }
+                catch (System.Runtime.InteropServices.ExternalException) { }
+            }
         };
         Closed += (_, _) => _cts?.Cancel();
         // The window grows when the page loads: keep it inside the work area instead of below the taskbar.
@@ -315,6 +322,14 @@ internal sealed class CustomCardWindow : Window
                 _legacy.IsChecked = compat.Legacy == true;
                 _enhanced.IsChecked = compat.Enhanced == true;
             }
+            if (
+                !samePage
+                && !reload
+                && _collection != CustomCardCollection.User
+                && _legacy.IsChecked != true
+                && _enhanced.IsChecked != true
+            )
+                _editionUnsure.IsChecked = true;
             _details.Visibility = Visibility.Visible;
             _save.IsEnabled = true;
             _status.Text = images.Count == 0 ? L.T("ui.discover.pageHasNoImages") : L.T("ui.discover.pickCoverHint");
@@ -507,6 +522,7 @@ internal sealed class CustomCardWindow : Window
         Result = new CustomCard
         {
             Collection = _collection,
+            CatalogId = _existing?.CatalogId,
             Url = _pageUrl,
             Title = _title.Text.Trim(),
             Author = _page.Data.Author,

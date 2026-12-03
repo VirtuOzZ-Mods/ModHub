@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using GTAModManager.Core.Game;
+using GTAModManager.Core.Inventory;
 using GTAModManager.Core.Localization;
 
 namespace GTAModManager.Core.NaturalVision;
@@ -37,6 +38,7 @@ public sealed class NveState
     public List<string> PreservedAdjusters { get; set; } = [];
     public string? PreservedAdjusterHash { get; set; }
     public string GameRoot { get; set; } = "";
+    public string? SnapshotId { get; set; }
     public string Edition { get; set; } = "";
     public string Source { get; set; } = "";
     public string BackupRoot { get; set; } = "";
@@ -101,7 +103,11 @@ public sealed class NveStore
 
     public IReadOnlyList<NveState> Active() =>
         All()
-            .Where(s => s.Phase != "Removed" && (s.Components.Any(c => c.Active) || s.PendingComponent is not null))
+            .Where(s =>
+                ModSnapshot.Active(game.Root, s.SnapshotId)
+                && s.Phase != "Removed"
+                && (s.Components.Any(c => c.Active) || s.PendingComponent is not null)
+            )
             .ToArray();
 
     public static bool UsesLibrary(string root)
@@ -115,7 +121,8 @@ public sealed class NveStore
             if (state is null)
                 throw new IOException(L.T("core.nve.corruptNveRecord"));
             if (
-                state.Phase != "Removed"
+                ModSnapshot.Active(state.GameRoot, state.SnapshotId)
+                && state.Phase != "Removed"
                 && (state.Components.Any(c => c.Active) || state.PendingComponent is not null)
                 && !string.IsNullOrWhiteSpace(state.BackupRoot)
                 && Path.GetFullPath(state.BackupRoot).Equals(Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase)

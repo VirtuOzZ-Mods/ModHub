@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
+using GTAModManager.Core.Inventory;
 using GTAModManager.Core.Localization;
 
 namespace GTAModManager.Core.Transactions;
@@ -54,6 +55,7 @@ public sealed class TxJournal
 
     /// <summary>Temporary full copies were deleted (undo goes through the backup library or is impossible).</summary>
     public bool BackupsDiscarded { get; set; }
+    public string? SnapshotId { get; init; }
     public List<TxOp> Ops { get; init; } = [];
     public DateTimeOffset Updated { get; set; }
 }
@@ -320,6 +322,7 @@ public sealed class FileTransactionEngine
             .EnumerateFiles(_journalDir, "*.json")
             .Select(f => JsonSnapshot.Read<TxJournal>(f))
             .OfType<TxJournal>()
+            .Where(j => ModSnapshot.Active(j.TargetRoot, j.SnapshotId))
             .OrderBy(j => j.Id)
             .ToList();
 
@@ -397,7 +400,45 @@ public sealed class FileTransactionEngine
     public TxJournal? LoadJournal(string id)
     {
         var p = Path.Combine(_journalDir, id + ".json");
-        return JsonSnapshot.Read<TxJournal>(p);
+        var j = JsonSnapshot.Read<TxJournal>(p);
+        return j is not null && ModSnapshot.Active(j.TargetRoot, j.SnapshotId) ? j : null;
+    }
+
+    internal void RegisterRestored(
+        string id,
+        string title,
+        DateTimeOffset updated,
+        string snapshotId,
+        IEnumerable<(string Rel, string? Before, string? After)> edits
+    )
+    {
+        var staging = Path.Combine(_workRoot, "tx", id);
+        Save(
+            new TxJournal
+            {
+                Id = id,
+                Title = title,
+                TargetRoot = _targetRoot,
+                StagingDir = staging,
+                Updated = updated,
+                State = TxState.Completed,
+                BackupsDiscarded = true,
+                SnapshotId = snapshotId,
+                Ops = edits
+                    .Select(
+                        (edit, index) =>
+                            new TxOp
+                            {
+                                Rel = edit.Rel,
+                                PreHash = edit.Before,
+                                PostHash = edit.After,
+                                Started = true,
+                                Backup = Path.Combine(staging, "backup", index.ToString()),
+                            }
+                    )
+                    .ToList(),
+            }
+        );
     }
 
     private TxResult Rollback(TxJournal j)

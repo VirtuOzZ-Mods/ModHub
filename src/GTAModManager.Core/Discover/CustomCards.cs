@@ -15,6 +15,8 @@ public enum CustomCardCollection
 
     /// <summary>Drafts of the built-in "Recommended by VirtuOzZ" tab, exported into catalog.json later.</summary>
     Recommended,
+
+    Essentials,
 }
 
 /// <summary>
@@ -24,6 +26,9 @@ public enum CustomCardCollection
 public sealed record CustomCard
 {
     public CustomCardCollection Collection { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CatalogId { get; init; }
     public string Url { get; init; } = "";
     public string Title { get; init; } = "";
     public string? Author { get; init; }
@@ -74,12 +79,24 @@ public sealed record CustomCard
     /// <summary>Cache and card id, kept apart from built-in catalog ids.</summary>
     [JsonIgnore]
     public string Id =>
-        (Collection == CustomCardCollection.User ? "user:" : "draft:")
-        + (Uri.TryCreate(Url, UriKind.Absolute, out var u) ? u.AbsolutePath.Trim('/') : Url);
+        CatalogId
+        ?? (
+            Collection switch
+            {
+                CustomCardCollection.User => "user:",
+                CustomCardCollection.Essentials => "essentials-draft:",
+                _ => "draft:",
+            }
+        ) + (Uri.TryCreate(Url, UriKind.Absolute, out var u) ? u.AbsolutePath.Trim('/') : Url);
 
     [JsonIgnore]
     public string Category =>
-        Collection == CustomCardCollection.User ? CustomCards.UserCategory : CustomCards.RecommendedCategory;
+        Collection switch
+        {
+            CustomCardCollection.User => CustomCards.UserCategory,
+            CustomCardCollection.Essentials => CustomCards.EssentialsCategory,
+            _ => CustomCards.RecommendedCategory,
+        };
 
     /// <summary>Checked editions; an edition left unchecked is reported as unsupported, none checked as unknown.</summary>
     [JsonIgnore]
@@ -87,19 +104,27 @@ public sealed record CustomCard
         !EditionUnsure && (Legacy || Enhanced) ? new CompatInfo { Legacy = Legacy, Enhanced = Enhanced } : null;
 
     /// <summary>The card as a catalog entry (shown, refreshed and installed like the built-in ones).</summary>
-    public CatalogEntry ToCatalogEntry()
+    public CatalogEntry ToCatalogEntry() => ToCatalogEntry(null);
+
+    public CatalogEntry ToCatalogEntry(CatalogEntry? original)
     {
         var c = Consistent();
+        bool samePage = original is not null && CustomCards.Normalize(original.Url) == Url;
         return new()
         {
             Id = Id,
             Category = Category,
-            Order = Order,
+            Order = original?.Order ?? Order,
+            Kind = original?.Kind,
+            KindOrder = original?.KindOrder ?? int.MaxValue,
             SourceName = "gta5mods",
             Url = Url,
             Title = Title,
             Author = Author,
             Compat = c.Compat,
+            InstallMode = samePage ? original?.InstallMode : null,
+            DetectRules = samePage ? original?.DetectRules : null,
+            Cover = samePage ? original?.Cover : null,
             CoverUrl = CoverUrl,
             EditionUnsure = c.EditionUnsure,
             ShvdnNightly = c.ShvdnNightly,
@@ -107,6 +132,25 @@ public sealed record CustomCard
             ShvdnUnsure = c.ShvdnUnsure,
         };
     }
+
+    public static CustomCard FromCatalog(CatalogEntry entry, CustomCardCollection collection) =>
+        new()
+        {
+            Collection = collection,
+            CatalogId = entry.Id,
+            Url = CustomCards.Normalize(entry.Url)
+                ?? throw new ArgumentException("Not a GTA5-Mods mod page.", nameof(entry)),
+            Title = entry.Title,
+            Author = entry.Author,
+            CoverUrl = entry.CoverUrl,
+            Legacy = entry.Compat?.Legacy == true,
+            Enhanced = entry.Compat?.Enhanced == true,
+            EditionUnsure = entry.EditionUnsure || entry.Compat is null,
+            ShvdnNightly = entry.ShvdnNightly,
+            ShvdnLegacyEnhanced = entry.ShvdnLegacyEnhanced,
+            ShvdnUnsure = entry.ShvdnUnsure,
+            Order = entry.Order,
+        };
 }
 
 /// <summary>
@@ -115,20 +159,19 @@ public sealed record CustomCard
 /// </summary>
 public sealed partial class CustomCards(string? path = null)
 {
-    /// <summary>
-    /// The editor of the "Recommended by VirtuOzZ" tab. Only the author edits that tab, in the built-in catalog
-    /// (Discover/catalog.json): user builds show it read-only, developer (Debug) builds keep the draft editor.
-    /// </summary>
-    public static bool RecommendedEditorEnabled { get; set; } =
-#if DEBUG
-        true;
-#else
-        false;
-#endif
-
     /// <summary>Recommendations tab of the user's cards (not part of the built-in catalog).</summary>
     public const string UserCategory = "custom";
     public const string RecommendedCategory = "recommended";
+    public const string EssentialsCategory = "essentials";
+
+    public static CustomCardCollection? CollectionFor(string category) =>
+        category switch
+        {
+            UserCategory => CustomCardCollection.User,
+            RecommendedCategory => CustomCardCollection.Recommended,
+            EssentialsCategory => CustomCardCollection.Essentials,
+            _ => null,
+        };
 
     private const int MaxCards = 500;
     private const int MaxTitle = 160;
@@ -277,11 +320,12 @@ public sealed partial class CustomCards(string? path = null)
     public CustomCard Save(CustomCard card)
     {
         var url = Normalize(card.Url) ?? throw new ArgumentException("Not a GTA5-Mods mod page.", nameof(card));
+        if (!ValidIdentity(card))
+            throw new ArgumentException("Invalid catalog card identity.", nameof(card));
         lock (Gate)
         {
             var store = LoadUnlocked();
             var all = store.Cards;
-            var existing = all.FindIndex(c => c.Collection == card.Collection && c.Url == url);
             var saved = card.Consistent() with
             {
                 Url = url,
@@ -289,6 +333,9 @@ public sealed partial class CustomCards(string? path = null)
                 Author = Trim(card.Author),
                 CoverUrl = Gta5ModsPageParser.CardImage(card.CoverUrl),
             };
+            var existing = all.FindIndex(c => c.Id == saved.Id);
+            if (existing < 0)
+                existing = all.FindIndex(c => c.Collection == card.Collection && c.CatalogId is null && c.Url == url);
             if (existing >= 0)
                 all[existing] = saved with { Order = all[existing].Order, AddedUtc = all[existing].AddedUtc };
             else
@@ -331,7 +378,8 @@ public sealed partial class CustomCards(string? path = null)
     public static string ExportCatalogEntries(
         IEnumerable<CustomCard> drafts,
         IReadOnlyList<string> tabOrder,
-        IEnumerable<string>? hidden = null
+        IEnumerable<string>? hidden = null,
+        IReadOnlyList<CatalogEntry>? originals = null
     )
     {
         var list = drafts.Select(c => c.Consistent()).ToList();
@@ -348,15 +396,30 @@ public sealed partial class CustomCards(string? path = null)
                     builtIn[ids[i]] = order;
                 continue;
             }
+            var effective = c.ToCatalogEntry(originals?.FirstOrDefault(e => e.Id == c.CatalogId));
             var entry = new JsonObject
             {
-                ["id"] = c.Slug,
-                ["category"] = RecommendedCategory,
+                ["id"] = c.CatalogId
+                    ?? (c.Collection == CustomCardCollection.Essentials ? "essentials-" + c.Slug : c.Slug),
+                ["category"] = c.Category,
                 ["order"] = order,
                 ["source"] = "gta5mods",
                 ["url"] = c.Url,
                 ["title"] = c.Title,
             };
+            if (effective.Kind is { } kind)
+            {
+                entry["kind"] = kind;
+                entry["kindOrder"] = effective.KindOrder;
+            }
+            if (effective.InstallMode is { } install)
+                entry["install"] = install;
+            if (effective.Cover is { } bundledCover)
+                entry["cover"] = bundledCover;
+            if (effective.Detect.Count > 0)
+                entry["detect"] = new JsonArray(
+                    effective.Detect.Select(path => (JsonNode?)JsonValue.Create(path)).ToArray()
+                );
             if (c.Author is { } author)
                 entry["author"] = author;
             if (c.CoverUrl is { } cover)
@@ -405,7 +468,7 @@ public sealed partial class CustomCards(string? path = null)
 
     private static Dictionary<string, List<string>> IdLists(Dictionary<string, List<string?>?>? lists) =>
         (lists ?? [])
-            .Where(o => o.Key is UserCategory or RecommendedCategory && o.Value is not null)
+            .Where(o => CollectionFor(o.Key) is not null && o.Value is not null)
             .ToDictionary(
                 o => o.Key,
                 o => o.Value!.OfType<string>().Where(id => id.Length is > 0 and <= 300).Distinct().ToList()
@@ -427,7 +490,7 @@ public sealed partial class CustomCards(string? path = null)
                 // A hand-edited or damaged file must not break the tab: skip what does not validate.
                 if (c is null || Normalize(c.Url) is not { } url || Trim(c.Title) is not { } title)
                     continue;
-                if (!Enum.IsDefined(c.Collection))
+                if (!ValidIdentity(c))
                     continue;
                 var card = c.Consistent() with
                 {
@@ -464,6 +527,15 @@ public sealed partial class CustomCards(string? path = null)
 
     private static Dictionary<string, List<string?>?> Lists(Dictionary<string, List<string>> lists) =>
         lists.Where(o => o.Value.Count > 0).ToDictionary(o => o.Key, o => (List<string?>?)o.Value.ToList<string?>());
+
+    private static bool ValidIdentity(CustomCard card) =>
+        Enum.IsDefined(card.Collection)
+        && (
+            card.CatalogId is null
+            || card.Collection != CustomCardCollection.User
+                && card.CatalogId is { Length: > 0 and <= 120 } id
+                && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+        );
 
     private static string? Trim(string? s) =>
         Gta5ModsPageParser.Clean(s) is { } t ? (t.Length > MaxTitle ? t[..MaxTitle] : t) : null;

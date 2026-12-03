@@ -1,4 +1,6 @@
 using GTAModManager.Core.Game;
+using GTAModManager.Core.Installation;
+using GTAModManager.Core.Inventory;
 using GTAModManager.Core.Library;
 using GTAModManager.Core.Localization;
 using GTAModManager.Core.Oiv;
@@ -12,6 +14,7 @@ GTAModManager.Core.AppDataMigration.Run(deleteSources: false);
 GTAModManager.Core.AppDataMigration.Run();
 #endif
 GTAModManager.Core.AppPaths.UseOwnTemp();
+string? originalProfileOwner = null;
 
 // Writing to the game folder usually requires administrator rights (Rockstar Launcher ACLs).
 // Write commands relaunch gmm with UAC; output comes back through a log file.
@@ -21,6 +24,11 @@ if (args is ["--log", var logPath, .. var forwarded])
     Console.SetOut(log);
     Console.SetError(log);
     args = forwarded;
+    if (args is ["--profile-owner", var owner, .. var operation])
+    {
+        originalProfileOwner = owner;
+        args = operation;
+    }
 }
 else if (
     args.Length > 0
@@ -58,6 +66,8 @@ else if (
             or "adjusters-install"
             or "rpf-edit"
             or "rpf-copy"
+            or "snapshot-restore"
+            or "stock-document"
             or "fix-permissions"
     && !args.Contains("--dry-run")
     && NeedsElevation(args)
@@ -68,6 +78,8 @@ else if (
 
 try
 {
+    bool canWriteTrainerProfile =
+        originalProfileOwner is null || GamePermissions.CurrentUserSid() == originalProfileOwner;
     return args switch
     {
         ["info", var game] => Info(game),
@@ -79,6 +91,9 @@ try
         ["adjusters-install", var game, var request] => InstallAdjusters(game, request),
         ["rpf-edit", var game, var request] => PipelineRpf(game, request, false),
         ["rpf-copy", var game, var original] => PipelineRpf(game, original, true),
+        ["snapshot-save", var game, var destination] => SnapshotSave(game, destination),
+        ["snapshot-restore", var game, var snapshot] => SnapshotRestore(game, snapshot, canWriteTrainerProfile),
+        ["stock-document", var game, var kind] when kind is "gameconfig" or "dlclist" => StockDocument(game, kind),
         ["fix-permissions", var game, var sid] => FixPermissions(game, sid),
         ["oiv", var file, var game, .. var rest] => Oiv(file, game, rest.Contains("--dry-run")),
         ["mod", var file, var game, .. var rest] => Mod(file, game, rest.Contains("--dry-run"), ExtrasArg(rest)),
@@ -93,7 +108,7 @@ try
             files
         ),
         ["history", var game] => History(game),
-        ["undo", var game, var id] => Undo(game, id),
+        ["undo", var game, var id] => Undo(game, id, canWriteTrainerProfile),
         ["mod-remove", var game, var request] => ModRemove(game, request),
         ["engine-sound", var game, var request] => EngineSound(game, request),
         ["engine-sound-batch", var game, var request] => EngineSoundBatch(game, request),
@@ -134,6 +149,60 @@ catch (Exception ex)
 {
     Console.Error.WriteLine("Ошибка: " + ex.Message);
     return 1;
+}
+
+static void SnapshotProgress(string name, int completed, int total) =>
+    Console.WriteLine(L.T("ui.snapshot.progress", completed + 1, total, name));
+
+static int SnapshotSave(string root, string destination)
+{
+    var result = ModSnapshot.Save(
+        GameInstall.Open(root),
+        AppSettings.Load().OpenLibrary(),
+        destination,
+        SnapshotProgress
+    );
+    Console.WriteLine(L.T("ui.snapshot.saved", result.Folder, result.Files, BackupLibrary.FormatSize(result.Bytes)));
+    return 0;
+}
+
+static int SnapshotRestore(string root, string folder, bool canWriteTrainerProfile)
+{
+    var library = AppSettings.Load().OpenLibrary() ?? throw new IOException(L.T("ui.snapshot.needLibrary"));
+    var result = ModSnapshot.Restore(
+        GameInstall.Open(root),
+        library,
+        folder,
+        SnapshotProgress,
+        canWriteTrainerProfile: canWriteTrainerProfile
+    );
+    Console.WriteLine(result.Message);
+    return result.State == TxState.Completed ? 0 : 1;
+}
+
+static int StockDocument(string root, string kind)
+{
+    var game = GameInstall.Open(root);
+    if (game.IsRunning())
+        throw new IOException(L.T("core.common.gameRunningChangesProhibited"));
+    var library = AppSettings.Load().OpenLibrary() ?? throw new IOException(L.T("ui.snapshot.needLibrary"));
+    var workspace = new RpfWorkspace(game);
+    if (workspace.WorkingUpdate == RpfWorkspace.Update && !game.UsesOnigiri)
+    {
+        Console.WriteLine(L.T("ui.snapshot.alreadyStock"));
+        return 0;
+    }
+    using var plan = workspace.PrepareStockDocument(
+        kind == "gameconfig" ? XmlDocumentKind.GameConfig : XmlDocumentKind.DlcList
+    );
+    if (plan.Errors.Count == 0 && plan.Changes.Count == 0)
+    {
+        Console.WriteLine(L.T("ui.snapshot.alreadyStock"));
+        return 0;
+    }
+    var result = new OivInstaller(game).Install(plan, library);
+    Console.WriteLine(result.Message);
+    return result.State == TxState.Completed ? 0 : 1;
 }
 
 static T ReadPipelineRequest<T>(string path)
@@ -747,11 +816,14 @@ static int Recover(string root)
     return results.All(r => r.State == TxState.RolledBack) ? 0 : 1;
 }
 
-static int Undo(string root, string id)
+static int Undo(string root, string id, bool canWriteTrainerProfile)
 {
     var g = GameInstall.Open(root);
     EnsureModsWritable(g);
-    var r = new OivInstaller(g).Undo(id, AppSettings.Load().OpenLibrary());
+    var r =
+        g.CreateEngine().LoadJournal(id)?.Title == ModSnapshot.HistoryTitle
+            ? ModSnapshot.UndoRestore(g, id, canWriteTrainerProfile: canWriteTrainerProfile)
+            : new OivInstaller(g).Undo(id, AppSettings.Load().OpenLibrary());
     Console.WriteLine($"{r.State}: {r.Message}");
     return r.State == TxState.Undone ? 0 : 1;
 }
@@ -908,6 +980,11 @@ static int RelaunchElevated(string[] a)
     };
     psi.ArgumentList.Add("--log");
     psi.ArgumentList.Add(log);
+    if (a[0] is "snapshot-restore" or "undo")
+    {
+        psi.ArgumentList.Add("--profile-owner");
+        psi.ArgumentList.Add(GamePermissions.CurrentUserSid());
+    }
     foreach (var x in a)
         psi.ArgumentList.Add(x);
     try

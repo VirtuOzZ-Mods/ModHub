@@ -60,6 +60,7 @@ public sealed partial class OivInstaller(GameInstall game)
         public Dictionary<string, string?> Before { get; set; } = [];
         public CompatibilityReceipt? Receipt;
         public bool NaturalVision;
+        public bool RestoreStockDlcList;
 
         /// <summary>Large graphics suites (NaturalVision, LCPP) may replace loose game files in the root.</summary>
         public bool AllowGameRootFiles;
@@ -97,7 +98,8 @@ public sealed partial class OivInstaller(GameInstall game)
         Mods.IModSource? pkg = null,
         bool preview = false,
         bool naturalVision = false,
-        bool allowGameRootFiles = false
+        bool allowGameRootFiles = false,
+        bool restoreStockDlcList = false
     )
     {
         using var operation = GameOperationGate.Acquire(game);
@@ -121,6 +123,7 @@ public sealed partial class OivInstaller(GameInstall game)
         {
             NaturalVision = naturalVision,
             AllowGameRootFiles = allowGameRootFiles,
+            RestoreStockDlcList = restoreStockDlcList,
         };
         try
         {

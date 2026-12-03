@@ -67,6 +67,8 @@ public sealed class MyModsPage : UserControl
     /// <summary>"Make backup" on a mod card: copy the mod's files into the backup folder.</summary>
     public event Action<ModGroup>? ModBackupRequested;
 
+    public event Action<GameInstall, string, string>? SaveBackupRequested;
+
     /// <summary>Remove chosen components of a built-in package: the group, their installations and their names.</summary>
     public event Action<ModGroup, IReadOnlyList<string>, string>? ComponentRemoveRequested;
     public event Action? ClearHistoryRequested;
@@ -135,6 +137,7 @@ public sealed class MyModsPage : UserControl
         if (_game?.Root != game?.Root)
         {
             _report = null;
+            _catalogInstalls = [];
             _list.Children.Clear();
             _banners.Children.Clear();
         }
@@ -169,11 +172,12 @@ public sealed class MyModsPage : UserControl
                     VanillaModCleanup.TryComplete(game, GTAModManager.Core.Library.AppSettings.Load().OpenLibrary());
                 var report = InstalledModList.Read(game, ModLabels.Default(), AppSettings.Load().OpenLibrary());
                 var suites = new GTAModManager.Core.NaturalVision.NveStore(game).Active();
-                return (report, suites);
+                return (report, suites, catalogInstalls: _recommended.ForGame(game.Root));
             });
             if (id != _scanId)
                 return;
             _report = result.report;
+            _catalogInstalls = result.catalogInstalls;
             await RenderAsync(result.suites, id);
             if (id == _scanId)
                 Scanned?.Invoke();
@@ -485,6 +489,14 @@ public sealed class MyModsPage : UserControl
 
     private Border Card(ModGroup g)
     {
+        var card = BuildCard(g);
+        if (_game is { } game && g.Origin == ModOrigin.ModHub)
+            AddCompatibilityMark(card, game, g);
+        return card;
+    }
+
+    private Border BuildCard(ModGroup g)
+    {
         if (!g.Builtin && PageFor(g) is { } page && AuthorThanks.IsGta5Mods(page.Url))
             return PageCard(g, page.Url, page.FoundBySearch);
         var p = new StackPanel();
@@ -531,7 +543,7 @@ public sealed class MyModsPage : UserControl
                 actions.Children.Add(PageButton(uri));
             AddSoundActions(actions, g);
             AddLabelActions(actions, g);
-            AddRemoveAction(actions, g);
+            AddBackupAndRemoveActions(actions, g);
         }
         p.Children.Add(actions);
         return new Border
@@ -542,11 +554,67 @@ public sealed class MyModsPage : UserControl
         };
     }
 
-    private void AddRemoveAction(Panel actions, ModGroup g)
+    private void AddCompatibilityMark(Border card, GameInstall game, ModGroup group)
+    {
+        var identity =
+            $"{game.Root.ToUpperInvariant()}\n{ModdingBase.GameVersion(game)}\n{group.Name.ToUpperInvariant()}";
+        var hash = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity))
+        );
+        var file = Path.Combine(GTAModManager.Core.AppPaths.LibraryFile("incompatible"), hash + ".txt");
+        var menu = card.ContextMenu ??= new ContextMenu();
+        var item = new MenuItem();
+        menu.Items.Add(item);
+        var label = new TextBlock
+        {
+            Text = L.T("ui.snapshot.affected"),
+            Foreground = Res("Warn"),
+            Margin = new Thickness(0, 0, 0, 6),
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var body = card.Child;
+        card.Child = null;
+        card.Child = new StackPanel { Children = { label, body } };
+        void Refresh()
+        {
+            bool marked = File.Exists(file);
+            item.Header = L.T(marked ? "ui.snapshot.unmark" : "ui.snapshot.mark");
+            label.Visibility = marked ? Visibility.Visible : Visibility.Collapsed;
+        }
+        item.Click += (_, _) =>
+        {
+            try
+            {
+                if (File.Exists(file))
+                    File.Delete(file);
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                    File.WriteAllText(file, identity);
+                }
+                Refresh();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                InstallUi.Error(Window.GetWindow(this), ex);
+            }
+        };
+        Refresh();
+    }
+
+    private void AddBackupAndRemoveActions(Panel actions, ModGroup g)
     {
         // Manual copy of the mod's own files into the backup folder (NaturalVision/LCPP have their own cards).
         if (!g.Builtin && g.Files.Count > 0)
             actions.Children.Add(InstallUi.Button(L.T("ui.inventory.makeBackup"), () => ModBackupRequested?.Invoke(g)));
+        if (_game is { } game && ModSaveBackup.ForInstalledMod(g, Catalog.Value, RecordedCatalogId(g)) is { } id)
+        {
+            var backup = InstallUi.Button(L.T("ui.modSaves.backup"), () =>
+                SaveBackupRequested?.Invoke(game, id, g.DisplayName)
+            );
+            backup.ToolTip = L.T("ui.modSaves.backupTip");
+            actions.Children.Add(backup);
+        }
         if (!g.Builtin && g.Operations.Count > 0)
             actions.Children.Add(InstallUi.Button(L.T("ui.common.remove"), () => ModRemoveRequested?.Invoke(g)));
     }
@@ -567,6 +635,7 @@ public sealed class MyModsPage : UserControl
 
     private readonly ModPages _pages = new();
     private readonly InstalledMods _recommended = new();
+    private IReadOnlyList<InstalledCatalogMod> _catalogInstalls = [];
     private static readonly Lazy<IReadOnlyList<CatalogEntry>> Catalog = new(() =>
     {
         try
@@ -581,6 +650,9 @@ public sealed class MyModsPage : UserControl
     private readonly Dictionary<string, Border> _cards = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _enrichCts;
 
+    private string? RecordedCatalogId(ModGroup group) =>
+        InstalledMods.CatalogIdFor(_catalogInstalls, group.Files.Select(f => f.Rel));
+
     /// <summary>The user's link first, then a page remembered from search, then the built-in catalog.</summary>
     private (string Url, bool FoundBySearch)? PageFor(ModGroup g)
     {
@@ -590,8 +662,7 @@ public sealed class MyModsPage : UserControl
             return (own, false);
         // Installed from Recommendations: the catalog entry is known exactly, no title matching needed.
         if (
-            _game is { } game
-            && InstalledMods.CatalogIdFor(_recommended.ForGame(game.Root), g.Files.Select(f => f.Rel)) is { } id
+            RecordedCatalogId(g) is { } id
             && Catalog.Value.FirstOrDefault(e => e.Id == id) is { Source: MetaSource.Gta5Mods } entry
         )
             return (entry.Url, false);
@@ -663,10 +734,11 @@ public sealed class MyModsPage : UserControl
         if (index < 0)
             return;
         var card = Card(g);
-        _cards[g.Name] = card;
         _cardSection.Remove(old);
         Place(card, g.Category);
-        _list.Children[index] = card;
+        _list.Children.RemoveAt(index);
+        _list.Children.Insert(index, card);
+        _cards[g.Name] = card;
     }
 
     private Border PageCard(ModGroup g, string url, bool foundBySearch)
@@ -783,7 +855,7 @@ public sealed class MyModsPage : UserControl
             AddLabelActions(actions, g);
         else
             actions.Children.Add(InstallUi.Button(L.T("ui.inventory.changeLink"), () => _ = Label(g)));
-        AddRemoveAction(actions, g);
+        AddBackupAndRemoveActions(actions, g);
         body.Children.Add(actions);
 
         return new Border

@@ -156,7 +156,7 @@ public sealed class RpfWorkspace(GameInstall game)
         string current = Encoding.UTF8.GetString(Read(WorkingUpdate, inner)).TrimStart('\uFEFF');
         string result =
             kind == XmlDocumentKind.DlcList && !replaceDlc ? InstallDocuments.MergeDlc(current, incoming) : incoming;
-        var memory = new TextSource(result);
+        var memory = new DocumentSource(Encoding.UTF8.GetBytes(result));
         return new OivInstaller(game).Prepare(
             kind == XmlDocumentKind.DlcList
                 ? L.T("core.installation.mergeDlcList")
@@ -167,10 +167,28 @@ public sealed class RpfWorkspace(GameInstall game)
         );
     }
 
-    private sealed class TextSource(string text) : Mods.IModSource
+    public InstallPlan PrepareStockDocument(XmlDocumentKind kind)
     {
-        readonly byte[] bytes = Encoding.UTF8.GetBytes(text);
+        var (inner, title) = kind switch
+        {
+            XmlDocumentKind.GameConfig => (OnigiriOverlay.GameConfigInner, L.T("ui.snapshot.stockConfig")),
+            XmlDocumentKind.DlcList => (OnigiriOverlay.DlcListInner, L.T("ui.snapshot.stockDlc")),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        using var gate = GameOperationGate.Acquire(game);
+        var stock = Read(Update, inner);
+        if (InstallDocuments.Kind(ModCompatibility.Decode(stock)) != kind)
+            throw new InvalidDataException(L.T("core.installation.xmlDestinationNotRecognizedSpecify"));
+        return new OivInstaller(game).Prepare(
+            title,
+            [new OivArchive(Update, false, "RPF7", [new OivAdd("document", inner)])],
+            new DocumentSource(stock),
+            restoreStockDlcList: kind == XmlDocumentKind.DlcList
+        );
+    }
 
+    private sealed class DocumentSource(byte[] bytes) : Mods.IModSource
+    {
         public Stream OpenSource(string source) => new MemoryStream(bytes, false);
 
         public long SourceSize(string source) => bytes.Length;

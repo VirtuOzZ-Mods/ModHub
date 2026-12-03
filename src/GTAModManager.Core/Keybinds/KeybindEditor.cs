@@ -198,10 +198,7 @@ public static class KeybindEditor
             doc = doc.WithValue(line, value);
         }
         var newText = doc.ToString();
-        var newBytes =
-            encoding.GetPreamble().Length > 0 && HasPreamble(bytes, encoding)
-                ? [.. encoding.GetPreamble(), .. encoding.GetBytes(newText)]
-                : encoding.GetBytes(newText);
+        var newBytes = EncodeText(newText, encoding, bytes);
         if (KeybindScanner.DecodeText(newBytes).text != newText)
             return new("", TxState.Rejected, L.T("core.keybinds.newValueCannotSavedFile"));
 
@@ -234,10 +231,11 @@ public static class KeybindEditor
         }
     }
 
-    private static bool HasPreamble(byte[] bytes, System.Text.Encoding enc)
+    internal static byte[] EncodeText(string text, System.Text.Encoding encoding, byte[] original)
     {
-        var p = enc.GetPreamble();
-        return bytes.Length >= p.Length && bytes.AsSpan(0, p.Length).SequenceEqual(p);
+        var preamble = encoding.GetPreamble();
+        var body = encoding.GetBytes(text);
+        return preamble.Length > 0 && original.AsSpan().StartsWith(preamble) ? [.. preamble, .. body] : body;
     }
 
     private static bool PedMenuKey(int vk) =>

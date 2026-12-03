@@ -30,6 +30,10 @@ public sealed class KeybindPadTests : IDisposable
     private const string TrainerV = """
         [KeyBindings]
         MenuKey=114		//Enter Menu, Default F3
+        HideMenuKey=115
+        MenuKeyUp=104
+        AirBreakKey1=71
+        AirBreakKey2=54
         ControllerEnter=201		// Default A
         ControllerUp=188		// Default Dpad Up
         [Defaults]
@@ -134,5 +138,70 @@ public sealed class KeybindPadTests : IDisposable
 
         Assert.Equal(TxState.Completed, KeybindSwitches.Apply(g, Lib, "trainerv.ini", on: true).State);
         Assert.Equal(TrainerV, File.ReadAllText(Path.Combine(Game, "trainerv.ini")));
+    }
+
+    [Theory]
+    [InlineData("Legacy")]
+    [InlineData("Enhanced")]
+    public void Trainer_profile_switch_uses_selected_edition_and_changes_only_the_master_setting(string edition)
+    {
+        var root = edition == "Legacy" ? Path.Combine(_root, "GTA V Legacy") : Game;
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, edition == "Legacy" ? "GTA5.exe" : "GTA5_Enhanced.exe"), "stub");
+        File.WriteAllText(Path.Combine(root, "TrainerV.asi"), "MZ trainer");
+        var rootIni = Path.Combine(root, "trainerv.ini");
+        File.WriteAllText(rootIni, TrainerV);
+        var roaming = Path.Combine(_root, "Roaming");
+        var profile = Path.Combine(roaming, "TrainerV", edition, "trainerv.ini");
+        var other = Path.Combine(roaming, "TrainerV", edition == "Legacy" ? "Enhanced" : "Legacy", "trainerv.ini");
+        var off = TrainerV.Replace("KeyBindingsDisabled=0", "KeyBindingsDisabled=1");
+        var encoding = new System.Text.UTF8Encoding(true);
+        foreach (var path in new[] { profile, other })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, off, encoding);
+        }
+        var game = GameInstall.Open(root);
+        game.RunningCheckOverride = () => false;
+        var scanner = new KeybindScanner(game, null, roaming);
+        var sw = Assert.Single(scanner.Scan().Switches);
+        Assert.True(sw.InTrainerProfile);
+        Assert.False(sw.HotkeysOn);
+
+        Assert.Equal(TxState.Completed, KeybindSwitches.ApplyTrainerProfile(game, on: true, roaming).State);
+        Assert.True(Assert.Single(scanner.Scan().Switches).HotkeysOn);
+        Assert.Equal(TrainerV, File.ReadAllText(profile));
+        Assert.Equal(off, File.ReadAllText(other));
+        Assert.Equal(TrainerV, File.ReadAllText(rootIni));
+        Assert.Equal(TxState.Completed, KeybindSwitches.ApplyTrainerProfile(game, on: false, roaming).State);
+        Assert.Equal(encoding.GetPreamble().Concat(encoding.GetBytes(off)), File.ReadAllBytes(profile));
+        game.RunningCheckOverride = () => true;
+        Assert.Equal(TxState.Rejected, KeybindSwitches.ApplyTrainerProfile(game, on: true, roaming).State);
+        Assert.Equal(off, File.ReadAllText(profile));
+
+        File.WriteAllText(profile, $"[Defaults]\nIniLocation=\"{rootIni}\"\n");
+        game.RunningCheckOverride = () => false;
+        Assert.False(Assert.Single(scanner.Scan().Switches).InTrainerProfile);
+        Assert.Equal(TxState.Rejected, KeybindSwitches.ApplyTrainerProfile(game, on: true, roaming).State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Trainer_profile_without_master_setting_uses_default_and_can_be_turned_off(bool defaults)
+    {
+        File.WriteAllText(Path.Combine(Game, "TrainerV.asi"), "MZ trainer");
+        var roaming = Path.Combine(_root, "Roaming");
+        var path = Path.Combine(roaming, "TrainerV", "Enhanced", "trainerv.ini");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var initial = "[KeyBindings]\r\nMenuKey=114\r\n" + (defaults ? "[Defaults]\r\nEnableEntrances=1" : "");
+        File.WriteAllText(path, initial);
+        var game = Open();
+        var scanner = new KeybindScanner(game, null, roaming);
+        Assert.True(Assert.Single(scanner.Scan().Switches).HotkeysOn);
+        Assert.Equal(TxState.Completed, KeybindSwitches.ApplyTrainerProfile(game, on: false, roaming).State);
+        Assert.False(Assert.Single(scanner.Scan().Switches).HotkeysOn);
+        var expected = "[KeyBindings]\r\nMenuKey=114\r\n[Defaults]\r\nKeyBindingsDisabled=1\r\n";
+        Assert.Equal(expected + (defaults ? "EnableEntrances=1" : ""), File.ReadAllText(path));
     }
 }

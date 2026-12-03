@@ -8,6 +8,19 @@ namespace GTAModManager.Core.Tests;
 public class SettingsMirrorTests
 {
     [Fact]
+    public void EnglishIsTheDefaultAndExistingLanguageChoicesArePreserved()
+    {
+        Assert.Equal("official.en", new AppSettings().LanguagePackId);
+        Assert.Equal("official.en", System.Text.Json.JsonSerializer.Deserialize<AppSettings>("{}")!.LanguagePackId);
+        Assert.Equal(
+            "official.uk",
+            System
+                .Text.Json.JsonSerializer.Deserialize<AppSettings>("{\"LanguagePackId\":\"official.uk\"}")!
+                .LanguagePackId
+        );
+    }
+
+    [Fact]
     public void Copy_round_trips_into_a_fresh_program_folder()
     {
         var temp = Directory.CreateTempSubdirectory("gmm-mirror-").FullName;

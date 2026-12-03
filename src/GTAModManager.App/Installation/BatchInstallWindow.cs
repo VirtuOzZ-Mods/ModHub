@@ -1,6 +1,8 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 using GTAModManager.Core.Installation;
 using GTAModManager.Core.Localization;
 
@@ -46,6 +48,15 @@ internal sealed class BatchInstallWindow
     }
 
     private readonly StackPanel _list = new();
+    private readonly TextBlock _progressText = new() { FontWeight = FontWeights.SemiBold };
+    private readonly ProgressBar _progress = new()
+    {
+        Height = 6,
+        Margin = new Thickness(0, 6, 0, 12),
+        Background = Res("Line"),
+        Foreground = Res("Accent"),
+        BorderThickness = new Thickness(0),
+    };
 
     private readonly Window _window;
     private readonly List<Row> _rows = [];
@@ -64,6 +75,7 @@ internal sealed class BatchInstallWindow
     public BatchItem? OpenSeparately { get; private set; }
 
     public int Installed => _rows.Count(r => r.State == State.Done);
+    public int Total => _rows.Count;
 
     private static Brush Res(string key) => (Brush)Application.Current.FindResource(key);
 
@@ -93,6 +105,8 @@ internal sealed class BatchInstallWindow
                 Margin = new Thickness(0, 4, 0, 10),
             }
         );
+        top.Children.Add(_progressText);
+        top.Children.Add(_progress);
 
         var bottom = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
         DockPanel.SetDock(bottom, Dock.Bottom);
@@ -116,6 +130,7 @@ internal sealed class BatchInstallWindow
         int n = 0;
         foreach (var item in plan.Items)
             _list.Children.Add(RowFor(++n, item, plan.Main));
+        UpdateProgress();
         root.Children.Add(new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
 
         // Closing mid-installation would leave the queue half-done with no report: wait for the current mod.
@@ -229,20 +244,23 @@ internal sealed class BatchInstallWindow
     /// <summary>Takes a mod that is not installed yet out of the queue (a pack dropped by mistake).</summary>
     private void RemoveRow(Row row)
     {
-        if (_running || !row.Pending)
+        if (!row.Pending || !_rows.Remove(row))
             return;
-        _rows.Remove(row);
         _list.Children.Remove(row.Card);
         for (int i = 0; i < _rows.Count; i++)
             _rows[i].Number.Text = i + 1 + ".";
-        _start.IsEnabled = _rows.Any(r => r.State == State.Waiting);
+        UpdateProgress();
+        if (!_running)
+            _start.IsEnabled = _rows.Any(r => r.State == State.Waiting);
     }
 
-    /// <summary>While a mod installs, the queue is fixed; afterwards only mods not installed yet can be removed.</summary>
-    private void UpdateRemoveButtons()
+    private void UpdateProgress()
     {
-        foreach (var r in _rows)
-            r.Remove.IsEnabled = !_running && r.Pending;
+        int installed = Installed;
+        _progress.Maximum = Math.Max(1, Total);
+        _progress.Value = installed;
+        _progressText.Text = L.T("ui.batch.statusInstalled", installed, Total);
+        AutomationProperties.SetName(_progress, _progressText.Text);
     }
 
     private void CloseOrCancel()
@@ -270,13 +288,13 @@ internal sealed class BatchInstallWindow
         _cancel = false;
         _start.IsEnabled = false;
         _close.Content = L.T("ui.batch.cancelInstall");
-        UpdateRemoveButtons();
         bool stopped = false;
         try
         {
             while (_rows.FirstOrDefault(r => r.State == State.Waiting) is { } row)
             {
                 row.State = State.Installing;
+                row.Remove.IsEnabled = false;
                 row.Status.Text = L.T("ui.batch.installing");
                 row.Status.Foreground = Res("Text");
                 var (ok, message, fatal) = await _runner.InstallAsync(row.Item);
@@ -313,6 +331,7 @@ internal sealed class BatchInstallWindow
                 row.Status.Text = ok ? L.T("ui.batch.done") : L.T("ui.batch.failed");
                 row.Status.Foreground = Res(ok ? "Ok" : "Bad");
                 row.Status.ToolTip = L.Owned(message);
+                UpdateProgress();
                 if (fatal)
                 {
                     MessageBox.Show(
@@ -325,6 +344,10 @@ internal sealed class BatchInstallWindow
                     stopped = true;
                     return;
                 }
+                // Let the dispatcher handle pending input and redraw before taking the next row.
+                await Dispatcher.Yield(DispatcherPriority.Background);
+                if (_cancel)
+                    return;
                 var next = _rows.FirstOrDefault(r => r.State == State.Waiting);
                 if (next is null)
                     break;
@@ -358,7 +381,7 @@ internal sealed class BatchInstallWindow
             int skipped = _rows.Count(r => r.State == State.Skipped);
             MessageBox.Show(
                 _window,
-                L.T("ui.batch.finished", Installed, _rows.Count, skipped, failed),
+                L.T("ui.batch.finished", Installed, Total, skipped, failed),
                 L.T("ui.batch.title"),
                 MessageBoxButton.OK,
                 failed > 0 ? MessageBoxImage.Warning : MessageBoxImage.Information
@@ -368,7 +391,7 @@ internal sealed class BatchInstallWindow
         {
             _running = false;
             _cancel = false;
-            UpdateRemoveButtons();
+            UpdateProgress();
             _close.IsEnabled = true;
             _close.Content = L.T("ui.common.close");
             if (stopped)

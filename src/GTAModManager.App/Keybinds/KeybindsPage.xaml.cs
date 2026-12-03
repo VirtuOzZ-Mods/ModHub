@@ -2,10 +2,12 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using GTAModManager.App.Installation;
 using GTAModManager.Core.Game;
 using GTAModManager.Core.Keybinds;
 using GTAModManager.Core.Library;
 using GTAModManager.Core.Localization;
+using GTAModManager.Core.Transactions;
 
 namespace GTAModManager.App.Keybinds;
 
@@ -88,6 +90,7 @@ public partial class KeybindsPage : UserControl
     private string? _modFilter;
     private bool _showGame = true;
     private bool _gamepad;
+    private bool _switchBusy;
     private GamepadLayout _layout = GamepadControls.ParseLayout(AppSettings.Load().GamepadLayout);
 
     public KeybindsPage()
@@ -152,6 +155,8 @@ public partial class KeybindsPage : UserControl
 
     public async Task LoadAsync(GameInstall? game, Func<string[], Task<(int, string)>> runGmm)
     {
+        if (!string.Equals(_game?.Root, game?.Root, StringComparison.OrdinalIgnoreCase))
+            _scan = null;
         _game = game;
         _runGmm = runGmm;
         await RescanAsync();
@@ -160,20 +165,25 @@ public partial class KeybindsPage : UserControl
     private async Task RescanAsync()
     {
         Cancel();
-        if (_game is null)
+        ShowSwitch();
+        if (_game is not { } game)
         {
             SummaryText.Text = L.T("ui.common.selectGameLeft");
             return;
         }
         var cts = _cts = new CancellationTokenSource();
         RescanButton.IsEnabled = false;
+        SwitchButton.IsEnabled = false;
         SummaryText.Text = L.T("ui.keybinds.scanningModConfigurations");
         try
         {
             var settings = AppSettings.Load();
-            var scanner = new KeybindScanner(_game, settings.OpenLibrary());
-            _scan = await scanner.ScanAsync(cts.Token);
-            _all = [.. _scan.Entries, .. GameKeybindProvider.Defaults(_game.Edition)];
+            var scanner = new KeybindScanner(game, settings.OpenLibrary());
+            var scan = await scanner.ScanAsync(cts.Token);
+            if (_cts != cts)
+                return;
+            _scan = scan;
+            _all = [.. scan.Entries, .. GameKeybindProvider.Defaults(game.Edition)];
             AssignColors();
             BuildModFilter();
             Apply();
@@ -186,7 +196,10 @@ public partial class KeybindsPage : UserControl
         finally
         {
             if (_cts == cts)
+            {
                 RescanButton.IsEnabled = true;
+                ShowSwitch();
+            }
         }
     }
 
@@ -423,17 +436,46 @@ public partial class KeybindsPage : UserControl
 
     private async void OnSwitch(object sender, RoutedEventArgs e)
     {
-        if (_game is null || sender is not FrameworkElement { Tag: KeybindSwitch sw })
+        if (_switchBusy || _game is not { } game || sender is not FrameworkElement { Tag: KeybindSwitch sw })
             return;
-        await RunGmmAsync(
-            ["keybind-switch", _game.Root, sw.File, sw.HotkeysOn ? "off" : "on"],
-            L.T("ui.keybinds.switchChanged")
-        );
+        _switchBusy = true;
+        SwitchButton.IsEnabled = false;
+        try
+        {
+            if (!sw.InTrainerProfile)
+            {
+                await RunGmmAsync(
+                    ["keybind-switch", game.Root, sw.File, sw.HotkeysOn ? "off" : "on"],
+                    L.T("ui.keybinds.switchChanged"),
+                    showSuccess: false
+                );
+                return;
+            }
+            var result = await Task.Run(() => KeybindSwitches.ApplyTrainerProfile(game, !sw.HotkeysOn));
+            if (result.State != TxState.Completed)
+                MessageBox.Show(
+                    Window.GetWindow(this),
+                    result.Message,
+                    L.T("ui.common.error"),
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning
+                );
+            await RescanAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            InstallUi.Error(Window.GetWindow(this), ex);
+        }
+        finally
+        {
+            _switchBusy = false;
+            ShowSwitch();
+        }
     }
 
     private void ShowSwitch()
     {
-        var sw = _modFilter is null ? null : _scan?.Switches.FirstOrDefault(s => s.ModId == _modFilter);
+        var sw = _gamepad ? null : _scan?.Switches.FirstOrDefault(s => _modFilter is null || s.ModId == _modFilter);
         SwitchBar.Visibility = sw is null ? Visibility.Collapsed : Visibility.Visible;
         if (sw is null)
             return;
@@ -441,6 +483,7 @@ public partial class KeybindsPage : UserControl
         SwitchNote.Text = sw.Note;
         SwitchButton.Content = L.T(sw.HotkeysOn ? "ui.keybinds.switchTurnOff" : "ui.keybinds.switchTurnOn");
         SwitchButton.Tag = sw;
+        SwitchButton.IsEnabled = !_switchBusy && RescanButton.IsEnabled;
     }
 
     private void OnFilterChanged(object sender, RoutedEventArgs e)
@@ -858,7 +901,7 @@ public partial class KeybindsPage : UserControl
             : RunGmmAsync(["keybind-set", _game.Root, entry.Id, chord.ToString()], L.T("ui.keybinds.hotkeyChanged"));
 
     /// <summary>Runs an elevated gmm change of a mod's settings file, reports the result and rescans.</summary>
-    private async Task RunGmmAsync(string[] args, string successTitle)
+    private async Task RunGmmAsync(string[] args, string successTitle, bool showSuccess = true)
     {
         if (_game is null || _runGmm is null)
             return;
@@ -889,13 +932,16 @@ public partial class KeybindsPage : UserControl
         SummaryText.Text = L.T("ui.keybinds.savingApproveAdministratorAccessPrompt");
         var (code, output) = await _runGmm(args);
         var line = output.Trim().Split('\n').LastOrDefault()?.Trim() ?? "";
-        MessageBox.Show(
-            Window.GetWindow(this),
-            code == 0 ? L.T("ui.keybinds.done", line) : L.T("ui.keybinds.changeWasNotMadeFile", L.Owned(output.Trim())),
-            code == 0 ? successTitle : L.T("ui.common.error"),
-            MessageBoxButton.OK,
-            code == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning
-        );
+        if (code != 0 || showSuccess)
+            MessageBox.Show(
+                Window.GetWindow(this),
+                code == 0
+                    ? L.T("ui.keybinds.done", line)
+                    : L.T("ui.keybinds.changeWasNotMadeFile", L.Owned(output.Trim())),
+                code == 0 ? successTitle : L.T("ui.common.error"),
+                MessageBoxButton.OK,
+                code == 0 ? MessageBoxImage.Information : MessageBoxImage.Warning
+            );
         await RescanAsync();
     }
 

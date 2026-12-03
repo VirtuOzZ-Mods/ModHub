@@ -541,6 +541,18 @@
                         />
                       </Grid>
 
+                      <Button
+                        Style="{StaticResource Ghost}"
+                        Content="{loc:Tr ui.modSaves.backup}"
+                        ToolTip="{loc:Tr ui.modSaves.backupTip}"
+                        Click="OnSaveBackupClick"
+                        Visibility="{Binding SaveBackupVisibility}"
+                        Margin="0,8,0,0"
+                        Padding="10,6"
+                        FontSize="12.5"
+                        HorizontalAlignment="Left"
+                      />
+
                       <DockPanel Margin="0,10,0,0">
                         <TextBlock
                           DockPanel.Dock="Right"

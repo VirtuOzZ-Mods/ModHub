@@ -63,6 +63,69 @@ public sealed class CustomCardsGalleryTests
 
 public sealed class CustomCardsStoreTests : IDisposable
 {
+    [Fact]
+    public void Essentials_cards_have_independent_ids_order_visibility_and_export()
+    {
+        const string url = "https://www.gta5-mods.com/scripts/menyoo-pc-sp";
+        var store = new CustomCards(FilePath);
+        var recommended = store.Save(
+            new()
+            {
+                Collection = CustomCardCollection.Recommended,
+                Url = url,
+                Title = "Recommended",
+            }
+        );
+        var baseCard = store.Save(
+            new()
+            {
+                Collection = CustomCardCollection.Essentials,
+                Url = url,
+                Title = "Base",
+            }
+        );
+        Assert.NotEqual(recommended.Id, baseCard.Id);
+        store.SaveOrder(CustomCards.EssentialsCategory, [baseCard.Id, "scripthook"]);
+        store.Hide(CustomCards.EssentialsCategory, "openiv");
+        var reloaded = new CustomCards(FilePath);
+        Assert.Equal(baseCard, Assert.Single(reloaded.Load(CustomCardCollection.Essentials)));
+        Assert.Equal([baseCard.Id, "scripthook"], reloaded.LoadOrder(CustomCards.EssentialsCategory));
+        Assert.Contains("openiv", reloaded.LoadHidden(CustomCards.EssentialsCategory));
+        Assert.Empty(reloaded.LoadHidden(CustomCards.RecommendedCategory));
+        var json = CustomCards.ExportCatalogEntries([baseCard], [baseCard.Id]);
+        Assert.Contains("\"category\": \"essentials\"", json);
+        Assert.Contains("\"id\": \"essentials-menyoo-pc-sp\"", json);
+    }
+
+    [Fact]
+    public void Built_in_edit_keeps_catalog_identity_and_original_install_action()
+    {
+        var original = new CatalogEntry
+        {
+            Id = "base-in-catalog",
+            Category = CustomCards.EssentialsCategory,
+            Order = 7,
+            KindOrder = 4,
+            Url = "https://www.gta5-mods.com/tools/openiv",
+            Title = "Original",
+            SourceName = "gta5mods",
+            InstallMode = "base",
+            DetectRules = "OpenIV.asi",
+            Kind = "loader",
+        };
+        var edit = CustomCard.FromCatalog(original, CustomCardCollection.Essentials) with { Title = "Edited" };
+        var store = new CustomCards(FilePath);
+        store.Save(edit);
+        var saved = Assert.Single(store.Load());
+        var effective = saved.ToCatalogEntry(original);
+        Assert.Equal(original.Id, effective.Id);
+        Assert.Equal(original.Install, effective.Install);
+        Assert.Equal(original.Detect, effective.Detect);
+        Assert.Equal(original.KindOrder, effective.KindOrder);
+        Assert.Equal("Edited", effective.Title);
+        Assert.Contains("\"id\": \"base-in-catalog\"", CustomCards.ExportCatalogEntries([saved], [saved.Id]));
+    }
+
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "gmm-custom-cards-" + Guid.NewGuid().ToString("N"));
     private string FilePath => Path.Combine(_dir, "custom-cards.json");
 

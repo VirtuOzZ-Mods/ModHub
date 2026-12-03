@@ -43,6 +43,7 @@ public partial class DiscoverPage : UserControl
 
     /// <summary>"Edit list" is on: cards show the order arrows and "Delete card".</summary>
     private bool _editing;
+    private bool _developerMode;
     private bool _refreshing;
     private int _lastErrors;
 
@@ -51,6 +52,8 @@ public partial class DiscoverPage : UserControl
 
     /// <summary>Install button on a card (the window performs the download and installation).</summary>
     public event Action<ModCardViewModel>? InstallRequested;
+
+    public event Action<ModCardViewModel>? SaveBackupRequested;
 
     public DiscoverPage()
     {
@@ -66,8 +69,7 @@ public partial class DiscoverPage : UserControl
                 Subtitle = L.T("ui.discover.myGta5ModsCardsSubtitle"),
             },
         ];
-        _cards = _catalog.Entries.Where(e => !e.Hidden).Select(e => new ModCardViewModel(e)).ToList();
-        _cards.AddRange(LoadCustomCards());
+        _cards = BuildCards();
         LoadHidden();
         _category = _categories.FirstOrDefault()?.Id ?? "";
         BuildTabs();
@@ -76,6 +78,14 @@ public partial class DiscoverPage : UserControl
     }
 
     private ModMetadataProvider Provider => _provider ??= ModMetadataProvider.Shared;
+
+    public void SetDeveloperMode(bool enabled)
+    {
+        _developerMode = enabled;
+        if (EditableCollection(_category) is null)
+            _editing = false;
+        ApplyView();
+    }
 
     /// <summary>Tab opened: show cached data and refresh in the background if needed.</summary>
     public void Show()
@@ -121,15 +131,23 @@ public partial class DiscoverPage : UserControl
 
     public CatalogEntry? FindEntry(string? id, string? url)
     {
-        if (id is not null && _catalog.Entries.FirstOrDefault(e => e.Id == id) is { } byId)
-            return byId;
+        if (id is not null)
+        {
+            var byId = _cards.FirstOrDefault(c => c.Entry.Id == id)?.Entry
+                ?? _catalog.Entries.FirstOrDefault(e => e.Id == id);
+            if (byId is not null)
+                return byId;
+        }
         if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var u))
             return null;
         static string Norm(Uri x) =>
             x.Host.ToLowerInvariant().Replace("www.", "") + x.AbsolutePath.TrimEnd('/').ToLowerInvariant();
-        return _catalog.Entries.FirstOrDefault(e =>
-            Uri.TryCreate(e.Url, UriKind.Absolute, out var eu) && Norm(eu) == Norm(u)
-        );
+        return _cards
+            .Select(c => c.Entry)
+            .FirstOrDefault(e => Uri.TryCreate(e.Url, UriKind.Absolute, out var eu) && Norm(eu) == Norm(u))
+            ?? _catalog.Entries.FirstOrDefault(e =>
+                Uri.TryCreate(e.Url, UriKind.Absolute, out var eu) && Norm(eu) == Norm(u)
+            );
     }
 
     /// <summary>Mod version on the site (from the page cache), treated as installed right after installation.</summary>
@@ -411,20 +429,19 @@ public partial class DiscoverPage : UserControl
         if (_edition != "all")
             list = list.Where(c => c.MayRunOn(_edition == "enhanced"));
 
+        var manualOrder =
+            _sort == "default" && CustomCards.CollectionFor(_category) is not null
+                ? TabOrder(_category).Select((id, index) => (id, index)).ToDictionary(x => x.id, x => x.index)
+                : null;
         list = _sort switch
         {
             "popular" => list.OrderByDescending(c => c.SortDownloads).ThenBy(c => c.Entry.Order),
             "rating" => list.OrderByDescending(c => c.SortRating).ThenByDescending(c => c.SortDownloads),
             "name" => list.OrderBy(c => c.Title, StringComparer.CurrentCultureIgnoreCase),
             "updated" => list.OrderByDescending(c => c.SortUpdated).ThenBy(c => c.Entry.Order),
-            // Essentials: component kind, then compatibility (both editions first), then catalog order.
-            _ when cat?.DefaultSort == "kind" => list.OrderBy(c => c.Entry.KindOrder)
-                .ThenByDescending(c => (c.Compat.Legacy == true ? 1 : 0) + (c.Compat.Enhanced == true ? 1 : 0))
-                .ThenBy(c => c.Entry.Order),
-            // Editable tabs keep the order set with the arrows.
-            _ when EditableCollection(_category) is not null => TabOrder(_category) is var order
-                ? list.OrderBy(c => order.IndexOf(c.Entry.Id))
-                : list,
+            _ when manualOrder is not null => list.OrderBy(c =>
+                manualOrder.GetValueOrDefault(c.Entry.Id, int.MaxValue)
+            ),
             _ => list.OrderBy(c => c.Entry.Order),
         };
         var items = list.ToList();
@@ -448,7 +465,7 @@ public partial class DiscoverPage : UserControl
             : L.T("ui.discover.nothingFound");
         EditorBar.Visibility = EditableCollection(_category) is null ? Visibility.Collapsed : Visibility.Visible;
         ExportButton.Visibility =
-            _category == CustomCards.RecommendedCategory ? Visibility.Visible : Visibility.Collapsed;
+            editable && _category != CustomCards.UserCategory ? Visibility.Visible : Visibility.Collapsed;
         EditListButton.Content = L.T(editing ? "ui.discover.editListDone" : "ui.discover.editList");
         var hidden = editing ? HiddenIn(_category).Count : 0;
         RestoreHiddenButton.Visibility = hidden > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -503,6 +520,13 @@ public partial class DiscoverPage : UserControl
             InstallRequested?.Invoke(card);
     }
 
+    private void OnSaveBackupClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is FrameworkElement { DataContext: ModCardViewModel card } && ModSaveBackup.Supports(card.Entry.Id))
+            SaveBackupRequested?.Invoke(card);
+    }
+
     private void OnLinkClick(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
@@ -513,30 +537,39 @@ public partial class DiscoverPage : UserControl
 
     // ---------- Custom cards ----------
 
-    /// <summary>The user's cards, plus Recommended drafts while that tab's editor is enabled.</summary>
-    private IEnumerable<ModCardViewModel> LoadCustomCards() =>
-        _customCards
-            .Load()
-            .Where(c => c.Collection == CustomCardCollection.User || CustomCards.RecommendedEditorEnabled)
-            .Select(c => new ModCardViewModel(c));
+    private List<ModCardViewModel> BuildCards()
+    {
+        var custom = _customCards.Load();
+        var overrides = custom
+            .Where(c => c.CatalogId is not null)
+            .ToDictionary(c => c.CatalogId!, StringComparer.Ordinal);
+        var cards = _catalog
+            .Entries.Where(e => !e.Hidden)
+            .Select(entry =>
+                overrides.TryGetValue(entry.Id, out var edit)
+                && edit.Category == entry.Category
+                && CustomCards.Normalize(entry.Url) is not null
+                    ? new ModCardViewModel(edit.ToCatalogEntry(entry), edit)
+                    : new ModCardViewModel(entry)
+            )
+            .ToList();
+        cards.AddRange(custom.Where(c => c.CatalogId is null).Select(c => new ModCardViewModel(c)));
+        return cards;
+    }
 
     /// <summary>Which custom collection the tab edits, or null for a read-only tab.</summary>
-    private static CustomCardCollection? EditableCollection(string category) =>
-        category == CustomCards.UserCategory ? CustomCardCollection.User
-        : category == CustomCards.RecommendedCategory && CustomCards.RecommendedEditorEnabled
-            ? CustomCardCollection.Recommended
-        : null;
+    private CustomCardCollection? EditableCollection(string category) =>
+        category == CustomCards.UserCategory || _developerMode ? CustomCards.CollectionFor(category) : null;
 
     private void ReloadCustomCards()
     {
-        _cards.RemoveAll(c => c.Custom is not null);
-        var custom = LoadCustomCards().ToList();
-        foreach (var card in custom)
+        _cards.Clear();
+        _cards.AddRange(BuildCards());
+        foreach (var card in _cards)
         {
             card.SetGame(_game);
             card.Apply(Provider.Get(card.Entry.Id), Provider);
         }
-        _cards.AddRange(custom);
         BuildTabs();
         ApplyView();
         RefreshStatuses();
@@ -551,8 +584,15 @@ public partial class DiscoverPage : UserControl
     private void OnEditCardClick(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        if (sender is FrameworkElement { Tag: ModCardViewModel { Custom: { } custom } })
-            _ = EditCardAsync(custom.Collection, custom);
+        if (
+            sender is not FrameworkElement { Tag: ModCardViewModel card }
+            || EditableCollection(card.Entry.Category) is not { } collection
+        )
+            return;
+        if (card.Custom is { } custom)
+            _ = EditCardAsync(collection, custom);
+        else if (CustomCards.Normalize(card.Entry.Url) is not null)
+            _ = EditCardAsync(collection, CustomCard.FromCatalog(card.Entry, collection));
     }
 
     private async Task EditCardAsync(CustomCardCollection collection, CustomCard? existing)
@@ -563,13 +603,23 @@ public partial class DiscoverPage : UserControl
         CustomCard saved;
         try
         {
-            // A changed link is a different card: the old one is replaced, not kept alongside.
-            if (existing is not null && CustomCards.Normalize(result.Url) != existing.Url)
+            if (result.CatalogId is null && collection != CustomCardCollection.User)
+            {
+                var builtIn = _catalog.Entries.FirstOrDefault(entry =>
+                    !entry.Hidden && entry.Category == result.Category && CustomCards.Normalize(entry.Url) == result.Url
+                );
+                if (builtIn is not null)
+                    result = result with { CatalogId = builtIn.Id };
+            }
+            saved = _customCards.Save(result);
+            // A changed link for a standalone card changes its id.
+            if (existing is { CatalogId: null } && saved.Id != existing.Id)
             {
                 _customCards.Remove(existing.Id);
                 Provider.Forget(existing.Id);
             }
-            saved = _customCards.Save(result);
+            else if (existing is { CatalogId: not null } && saved.Url != existing.Url)
+                Provider.Forget(saved.Id);
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -586,7 +636,11 @@ public partial class DiscoverPage : UserControl
         StatusText.Text = L.T("ui.discover.cardSaved", saved.Title);
         try
         {
-            var cached = await Provider.RememberAsync(saved.ToCatalogEntry(), page, CancellationToken.None);
+            var cached = await Provider.RememberAsync(
+                FindEntry(saved.Id, saved.Url) ?? saved.ToCatalogEntry(),
+                page,
+                CancellationToken.None
+            );
             if (_cards.FirstOrDefault(c => c.Entry.Id == cached.Id) is { } card)
                 card.Apply(cached, Provider);
         }
@@ -605,7 +659,7 @@ public partial class DiscoverPage : UserControl
         e.Handled = true;
         if (sender is not FrameworkElement { Tag: ModCardViewModel card } || EditableCollection(_category) is null)
             return;
-        var custom = card.Custom;
+        var custom = card.Custom is { CatalogId: null } standalone ? standalone : null;
         if (
             MessageBox.Show(
                 Window.GetWindow(this),
@@ -678,17 +732,15 @@ public partial class DiscoverPage : UserControl
     private void LoadHidden()
     {
         _hidden.Clear();
-        foreach (var category in new[] { CustomCards.UserCategory, CustomCards.RecommendedCategory })
-            _hidden[category] = _customCards.LoadHidden(category);
+        foreach (var category in _categories.Where(c => CustomCards.CollectionFor(c.Id) is not null))
+            _hidden[category.Id] = _customCards.LoadHidden(category.Id);
     }
 
     private HashSet<string> HiddenIn(string category) => _hidden.GetValueOrDefault(category) ?? [];
 
     /// <summary>False for a built-in card removed by hand from an editable tab.</summary>
     private bool Shown(ModCardViewModel card) =>
-        card.Custom is not null
-        || EditableCollection(card.Entry.Category) is null
-        || !HiddenIn(card.Entry.Category).Contains(card.Entry.Id);
+        card.Custom is { CatalogId: null } || !HiddenIn(card.Entry.Category).Contains(card.Entry.Id);
 
     /// <summary>
     /// The tab's cards in the order set with the arrows; cards never moved follow in the catalog order
@@ -699,13 +751,12 @@ public partial class DiscoverPage : UserControl
         var cards = _cards.Where(c => c.Entry.Category == category && Shown(c)).ToList();
         var known = cards.Select(c => c.Entry.Id).ToHashSet();
         var order = _customCards.LoadOrder(category).Where(known.Contains).ToList();
-        order.AddRange(
-            cards
-                .OrderBy(c => c.Custom is null ? 0 : 1)
-                .ThenBy(c => c.Entry.Order)
-                .Select(c => c.Entry.Id)
-                .Where(id => !order.Contains(id))
-        );
+        var defaults = cards.OrderBy(c => c.Custom is { CatalogId: null } ? 1 : 0);
+        if (category == CustomCards.EssentialsCategory)
+            defaults = defaults
+                .ThenBy(c => c.Entry.KindOrder)
+                .ThenByDescending(c => (c.Compat.Legacy == true ? 1 : 0) + (c.Compat.Enhanced == true ? 1 : 0));
+        order.AddRange(defaults.ThenBy(c => c.Entry.Order).Select(c => c.Entry.Id).Where(id => !order.Contains(id)));
         return order;
     }
 
@@ -736,20 +787,18 @@ public partial class DiscoverPage : UserControl
     /// <summary>Recommended drafts and the tab order as catalog.json data, to be pasted into the built-in catalog.</summary>
     private void OnExportClick(object sender, RoutedEventArgs e)
     {
-        var drafts = _customCards.Load(CustomCardCollection.Recommended);
-        var hidden = HiddenIn(CustomCards.RecommendedCategory);
-        if (
-            drafts.Count == 0
-            && hidden.Count == 0
-            && _customCards.LoadOrder(CustomCards.RecommendedCategory).Count == 0
-        )
+        if (EditableCollection(_category) is not { } collection || collection == CustomCardCollection.User)
+            return;
+        var drafts = _customCards.Load(collection);
+        var hidden = HiddenIn(_category);
+        if (drafts.Count == 0 && hidden.Count == 0 && _customCards.LoadOrder(_category).Count == 0)
         {
             StatusText.Text = L.T("ui.discover.nothingToExport");
             return;
         }
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
-            FileName = "recommended-entries.json",
+            FileName = _category + "-entries.json",
             Filter = "JSON|*.json",
             Title = L.T("ui.discover.exportToCatalog"),
         };
@@ -759,7 +808,7 @@ public partial class DiscoverPage : UserControl
         {
             System.IO.File.WriteAllText(
                 dialog.FileName,
-                CustomCards.ExportCatalogEntries(drafts, TabOrder(CustomCards.RecommendedCategory), hidden)
+                CustomCards.ExportCatalogEntries(drafts, TabOrder(_category), hidden, _catalog.Entries)
             );
             StatusText.Text = L.T("ui.discover.exported", drafts.Count, dialog.FileName);
         }
